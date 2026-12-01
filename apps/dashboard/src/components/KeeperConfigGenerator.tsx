@@ -1,0 +1,170 @@
+import { useState } from "react";
+import { Check, Copy, Download, Shield } from "lucide-react";
+import type { NetworkPreset, SentinelConfig } from "@soroban-sentinel/core";
+
+interface KeeperConfigGeneratorProps {
+  contractId: string;
+  network: NetworkPreset;
+}
+
+export function KeeperConfigGenerator({
+  contractId,
+  network,
+}: KeeperConfigGeneratorProps) {
+  const [targetType, setTargetType] = useState<"slack" | "discord" | "webhook">(
+    "slack"
+  );
+  const [webhookUrl, setWebhookUrl] = useState(
+    "https://hooks.slack.com/services/T000/B000/XXXX"
+  );
+  const [warningDays, setWarningDays] = useState(7);
+  const [criticalDays, setCriticalDays] = useState(2);
+  const [autoExtend, setAutoExtend] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  const config: SentinelConfig = {
+    network,
+    warningLedgers: warningDays * 17_280,
+    criticalLedgers: criticalDays * 17_280,
+    cooldownMs: 3_600_000,
+    alertTargets: webhookUrl.trim() ? [{ type: targetType, url: webhookUrl.trim() }] : [],
+    keeper: {
+      enabled: autoExtend,
+      sourcePublicKey: "G...",
+      secretEnvVar: "SOROBAN_KEEPER_SECRET",
+      extendToLedgers: 518_400,
+    },
+    contracts: [
+      {
+        label: "Primary Soroban Contract",
+        contractId,
+        storageKeys: [],
+        autoExtend,
+      },
+    ],
+  };
+
+  const jsonText = JSON.stringify(config, null, 2);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(jsonText);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownload = () => {
+    const blob = new Blob([`${jsonText}\n`], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "sentinel.config.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Shield className="h-5 w-5 text-emerald-400" />
+          <div>
+            <h2 className="text-base font-semibold text-white">
+              Alert & Auto-Keeper Config Generator
+            </h2>
+            <p className="text-xs text-slate-400">
+              Generate <code className="text-amber-300">sentinel.config.json</code>{" "}
+              for <code className="text-amber-300">soroban-sentinel watch</code>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="h-3.5 w-3.5 text-amber-400" />
+            )}
+            {copied ? "Copied" : "Copy JSON"}
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <div className="space-y-3">
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="block text-xs text-slate-400">Target</label>
+              <select
+                value={targetType}
+                onChange={(e) =>
+                  setTargetType(e.target.value as "slack" | "discord" | "webhook")
+                }
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="slack">Slack</option>
+                <option value="discord">Discord</option>
+                <option value="webhook">Webhook</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Warn (days)</label>
+              <input
+                type="number"
+                min={1}
+                value={warningDays}
+                onChange={(e) => setWarningDays(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Crit (days)</label>
+              <input
+                type="number"
+                min={1}
+                value={criticalDays}
+                onChange={(e) => setCriticalDays(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400">Webhook URL</label>
+            <input
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={autoExtend}
+              onChange={(e) => setAutoExtend(e.target.checked)}
+              className="accent-amber-400"
+            />
+            Enable automated ExtendFootprintTTL keeper (30-day renewal)
+          </label>
+        </div>
+
+        <pre className="max-h-60 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-emerald-300">
+          {jsonText}
+        </pre>
+      </div>
+    </section>
+  );
+}
