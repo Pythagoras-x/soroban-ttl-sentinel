@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.pnpm-store/
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
+.DS_Store
+sentinel.config.json

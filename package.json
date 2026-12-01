@@ -1,0 +1,15 @@
+{
+  "name": "soroban-ttl-sentinel",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Soroban State-Archival TTL Monitor, XLM State-Rent Forecaster, Automated Keeper & Live Dashboard",
+  "scripts": {
+    "build:core": "pnpm --filter @soroban-sentinel/core build",
+    "test:core": "pnpm --filter @soroban-sentinel/core test",
+    "build:cli": "pnpm --filter @soroban-sentinel/cli build",
+    "build:dashboard": "pnpm --filter @soroban-sentinel/dashboard build",
+    "dev:dashboard": "pnpm --filter @soroban-sentinel/dashboard dev",
+    "build": "pnpm run build:core && pnpm run build:cli && pnpm run build:dashboard",
+    "test": "pnpm --filter @soroban-sentinel/core test"
+  }
+}
