@@ -1,0 +1,19 @@
+{
+  "name": "@soroban-sentinel/cli",
+  "version": "0.1.0",
+  "description": "CLI & Keeper Daemon for Soroban TTL Sentinel",
+  "type": "module",
+  "bin": {
+    "soroban-sentinel": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@soroban-sentinel/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
