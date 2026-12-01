@@ -1,0 +1,31 @@
+name: Soroban TTL Sentinel CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Core Tests, CLI & Dashboard Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.23.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --config.dangerously-allow-all-builds=true
+      - name: Run @soroban-sentinel/core unit tests
+        run: pnpm --filter @soroban-sentinel/core test
+      - name: Build @soroban-sentinel/core
+        run: pnpm --filter @soroban-sentinel/core build
+      - name: Build @soroban-sentinel/cli
+        run: pnpm --filter @soroban-sentinel/cli build
+      - name: Build @soroban-sentinel/dashboard
+        run: pnpm --filter @soroban-sentinel/dashboard build

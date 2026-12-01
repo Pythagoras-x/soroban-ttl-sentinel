@@ -1,0 +1,33 @@
+{
+  "network": "testnet",
+  "warningLedgers": 120960,
+  "criticalLedgers": 34560,
+  "cooldownMs": 3600000,
+  "alertTargets": [
+    {
+      "type": "slack",
+      "url": "https://hooks.slack.com/services/CHANGE/ME"
+    }
+  ],
+  "keeper": {
+    "enabled": false,
+    "sourcePublicKey": "G...",
+    "secretEnvVar": "SOROBAN_KEEPER_SECRET",
+    "extendToLedgers": 518400
+  },
+  "contracts": [
+    {
+      "label": "PayRail Escrow Testnet",
+      "contractId": "CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI",
+      "storageKeys": [
+        {
+          "label": "Protocol Config",
+          "durability": "persistent",
+          "type": "symbol",
+          "value": "Config"
+        }
+      ],
+      "autoExtend": false
+    }
+  ]
+}
