@@ -76,4 +76,42 @@ describe("alerter", () => {
     expect(third[0].sent).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("does not trigger cooldown on HTTP error and sends recovery alert when healthy", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("err", { status: 500 }))
+      .mockResolvedValueOnce(new Response("ok", { status: 200 }))
+      .mockResolvedValueOnce(new Response("ok", { status: 200 }));
+
+    const dispatcher = new AlertDispatcher(60_000);
+    const targets = [{ type: "webhook" as const, url: "https://hooks.test/1" }];
+
+    // Failed delivery should NOT set cooldown
+    const failed = await dispatcher.dispatch(MOCK_REPORT, targets, 1_000);
+    expect(failed[0].sent).toBe(false);
+
+    // Retry immediately succeeds
+    const retried = await dispatcher.dispatch(MOCK_REPORT, targets, 2_000);
+    expect(retried[0].sent).toBe(true);
+
+    // State export/import preserves activeAlerts
+    const exported = dispatcher.exportState();
+    const restored = new AlertDispatcher(60_000);
+    restored.importState(exported);
+
+    // Healthy report triggers resolved notification
+    const healthyReport: ContractInspectionReport = {
+      ...MOCK_REPORT,
+      overallStatus: "healthy",
+      entries: MOCK_REPORT.entries.map((e) => ({ ...e, status: "healthy" })),
+    };
+    const resolved = await restored.dispatch(healthyReport, targets, 3_000);
+    expect(resolved[0].sent).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // Subsequent healthy report does not re-send
+    const noop = await restored.dispatch(healthyReport, targets, 4_000);
+    expect(noop).toEqual([]);
+  });
 });

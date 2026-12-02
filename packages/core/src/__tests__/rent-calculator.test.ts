@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { forecastContractRent, forecastEntryRent } from "../rent-calculator.js";
+import { describe, expect, it, vi } from "vitest";
+import { rpc, xdr } from "@stellar/stellar-sdk";
+import {
+  DEFAULT_RENT_PARAMS,
+  fetchNetworkRentParams,
+  forecastContractRent,
+  forecastEntryRent,
+} from "../rent-calculator.js";
 import type { ContractInspectionReport } from "../types.js";
 
 describe("rent-calculator", () => {
@@ -56,5 +62,68 @@ describe("rent-calculator", () => {
     expect(forecast.totalBytes).toBe(20_656);
     expect(forecast.horizons).toHaveLength(3);
     expect(forecast.horizons[2].xlm).toBeGreaterThan(forecast.horizons[0].xlm);
+  });
+
+  it("fetches live network rent params and falls back to defaults on error", async () => {
+    const mockServer = {
+      getLedgerEntries: vi.fn().mockResolvedValueOnce({
+        entries: [
+          {
+            val: xdr.LedgerEntryData.configSetting(
+              xdr.ConfigSettingEntry.configSettingStateArchival(
+                new xdr.StateArchivalSettings({
+                  maxEntryTtl: 1,
+                  minTemporaryTtl: 1,
+                  minPersistentTtl: 1,
+                  persistentRentRateDenominator: xdr.Int64.fromString("5000"),
+                  tempRentRateDenominator: xdr.Int64.fromString("80000"),
+                  maxEntriesToArchive: 1,
+                  liveSorobanStateSizeWindowSampleSize: 1,
+                  liveSorobanStateSizeWindowSamplePeriod: 1,
+                  evictionScanSize: 1,
+                  startingEvictionScanLevel: 1,
+                })
+              )
+            ),
+          },
+          {
+            val: xdr.LedgerEntryData.configSetting(
+              xdr.ConfigSettingEntry.configSettingContractLedgerCostV0(
+                new xdr.ConfigSettingContractLedgerCostV0({
+                  ledgerMaxDiskReadEntries: 1,
+                  ledgerMaxDiskReadBytes: 1,
+                  ledgerMaxWriteLedgerEntries: 1,
+                  ledgerMaxWriteBytes: 1,
+                  txMaxDiskReadEntries: 1,
+                  txMaxDiskReadBytes: 1,
+                  txMaxWriteLedgerEntries: 1,
+                  txMaxWriteBytes: 1,
+                  feeDiskReadLedgerEntry: xdr.Int64.fromString("1"),
+                  feeWriteLedgerEntry: xdr.Int64.fromString("1"),
+                  feeDiskRead1Kb: xdr.Int64.fromString("1"),
+                  sorobanStateTargetSizeBytes: xdr.Int64.fromString("1"),
+                  rentFee1KbSorobanStateSizeLow: xdr.Int64.fromString("2100"),
+                  rentFee1KbSorobanStateSizeHigh: xdr.Int64.fromString("5000"),
+                  sorobanStateRentFeeGrowthFactor: 1,
+                })
+              )
+            ),
+          },
+        ],
+      }),
+    } as unknown as rpc.Server;
+
+    const live = await fetchNetworkRentParams(mockServer);
+    expect(live).toEqual({
+      writeFeePerKbStroops: 2100,
+      persistentRateDenominator: 5000,
+      temporaryRateDenominator: 80000,
+    });
+
+    const failingServer = {
+      getLedgerEntries: vi.fn().mockRejectedValueOnce(new Error("rpc down")),
+    } as unknown as rpc.Server;
+    const fallback = await fetchNetworkRentParams(failingServer);
+    expect(fallback).toEqual(DEFAULT_RENT_PARAMS);
   });
 });

@@ -27,5 +27,7 @@ jobs:
         run: pnpm --filter @soroban-sentinel/core build
       - name: Build @soroban-sentinel/cli
         run: pnpm --filter @soroban-sentinel/cli build
+      - name: Run @soroban-sentinel/cli unit tests
+        run: pnpm --filter @soroban-sentinel/cli test
       - name: Build @soroban-sentinel/dashboard
         run: pnpm --filter @soroban-sentinel/dashboard build
