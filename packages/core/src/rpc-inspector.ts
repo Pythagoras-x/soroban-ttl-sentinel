@@ -4,6 +4,7 @@ import type {
   EntryKind,
   EntryTtlReport,
   HealthStatus,
+  InspectContractOptions,
   NetworkPreset,
   StorageKeySpec,
   TtlThresholds,
@@ -11,6 +12,7 @@ import type {
 
 export const LEDGERS_PER_HOUR = 720; // ~5 seconds per ledger
 export const LEDGERS_PER_DAY = 17_280;
+export const MAX_GET_LEDGER_ENTRIES_BATCH = 200;
 
 export const DEFAULT_THRESHOLDS: TtlThresholds = {
   warningLedgers: 120_960, // ~7 days
@@ -65,26 +67,180 @@ export function buildWasmLedgerKey(wasmHashHex: string): xdr.LedgerKey {
   );
 }
 
+const VALID_DURABILITIES = new Set<StorageKeySpec["durability"]>([
+  "persistent",
+  "temporary",
+]);
+
+const VALID_KEY_TYPES = new Set<StorageKeySpec["type"]>([
+  "symbol",
+  "string",
+  "u32",
+  "u64",
+  "i128",
+  "bytes",
+  "address",
+  "vec",
+  "xdr",
+]);
+
+/**
+ * Build a Soroban ScVal from a typed storage key specification.
+ */
+export function buildScVal(
+  type: StorageKeySpec["type"],
+  value: string
+): xdr.ScVal {
+  switch (type) {
+    case "symbol":
+      return nativeToScVal(value, { type: "symbol" });
+    case "string":
+      return nativeToScVal(value, { type: "string" });
+    case "u32": {
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 0 || n > 0xffff_ffff) {
+        throw new Error(`Invalid u32 value: "${value}"`);
+      }
+      return nativeToScVal(n, { type: "u32" });
+    }
+    case "u64":
+      return nativeToScVal(BigInt(value), { type: "u64" });
+    case "i128":
+      return nativeToScVal(BigInt(value), { type: "i128" });
+    case "bytes":
+      return nativeToScVal(hexToBytes(value), { type: "bytes" });
+    case "address":
+      return Address.fromString(value).toScVal();
+    case "vec": {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(value);
+      } catch {
+        throw new Error(`Invalid vec JSON: "${value}"`);
+      }
+      if (!Array.isArray(parsed)) {
+        throw new Error(`Vec storage key value must be a JSON array`);
+      }
+      const items = parsed.map((item) => {
+        if (
+          !item ||
+          typeof item !== "object" ||
+          typeof (item as { type?: unknown }).type !== "string" ||
+          typeof (item as { value?: unknown }).value !== "string"
+        ) {
+          throw new Error(
+            `Each vec item must be { "type": "...", "value": "..." }`
+          );
+        }
+        const itemType = (item as { type: string }).type as StorageKeySpec["type"];
+        if (!VALID_KEY_TYPES.has(itemType)) {
+          throw new Error(`Unsupported vec item type: "${itemType}"`);
+        }
+        return buildScVal(itemType, (item as { value: string }).value);
+      });
+      return xdr.ScVal.scvVec(items);
+    }
+    case "xdr":
+      return xdr.ScVal.fromXDR(value.trim(), "base64");
+    default:
+      throw new Error(`Unsupported storage key type: "${String(type)}"`);
+  }
+}
+
+/**
+ * Split comma-separated storage key specs while respecting nested JSON brackets and quotes.
+ */
+function splitKeySpecSegments(raw: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (const ch of raw) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inString) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      current += ch;
+      continue;
+    }
+    if (!inString) {
+      if (ch === "[" || ch === "{") depth++;
+      else if (ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        const trimmed = current.trim();
+        if (trimmed) segments.push(trimmed);
+        current = "";
+        continue;
+      }
+    }
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) segments.push(tail);
+  return segments;
+}
+
+/**
+ * Parse `<persistent|temporary>:<type>:<value>` comma-separated storage key specs.
+ */
+export function parseStorageKeySpecs(raw: string): StorageKeySpec[] {
+  if (!raw.trim()) return [];
+
+  return splitKeySpecSegments(raw).map((part) => {
+    const firstColon = part.indexOf(":");
+    const secondColon =
+      firstColon === -1 ? -1 : part.indexOf(":", firstColon + 1);
+    if (firstColon <= 0 || secondColon <= firstColon + 1) {
+      throw new Error(
+        `Invalid storage key "${part}". Expected <persistent|temporary>:<type>:<value>`
+      );
+    }
+
+    const durability = part.slice(0, firstColon).trim();
+    const type = part.slice(firstColon + 1, secondColon).trim();
+    const value = part.slice(secondColon + 1);
+
+    if (!VALID_DURABILITIES.has(durability as StorageKeySpec["durability"])) {
+      throw new Error(
+        `Invalid durability "${durability}" in "${part}". Expected "persistent" or "temporary"`
+      );
+    }
+    if (!VALID_KEY_TYPES.has(type as StorageKeySpec["type"])) {
+      throw new Error(
+        `Invalid storage key type "${type}" in "${part}". Expected one of: ${Array.from(VALID_KEY_TYPES).join(", ")}`
+      );
+    }
+    if (!value) {
+      throw new Error(`Missing storage key value in "${part}"`);
+    }
+
+    return {
+      durability: durability as StorageKeySpec["durability"],
+      type: type as StorageKeySpec["type"],
+      value,
+    };
+  });
+}
+
 export function buildStorageLedgerKey(
   contractId: string,
   spec: StorageKeySpec
 ): xdr.LedgerKey {
-  let scKey: xdr.ScVal;
-  switch (spec.type) {
-    case "symbol":
-      scKey = nativeToScVal(spec.value, { type: "symbol" });
-      break;
-    case "string":
-      scKey = nativeToScVal(spec.value, { type: "string" });
-      break;
-    case "u64":
-      scKey = nativeToScVal(BigInt(spec.value), { type: "u64" });
-      break;
-    case "address":
-      scKey = Address.fromString(spec.value).toScVal();
-      break;
+  if (!VALID_DURABILITIES.has(spec.durability)) {
+    throw new Error(`Invalid durability: "${String(spec.durability)}"`);
   }
-
+  const scKey = buildScVal(spec.type, spec.value);
   const durability =
     spec.durability === "temporary"
       ? xdr.ContractDataDurability.temporary
@@ -142,6 +298,7 @@ function buildEntryReport(params: {
   liveUntilLedger: number | null;
   sizeBytes: number;
   thresholds: TtlThresholds;
+  foundOnLedger: boolean;
 }): EntryTtlReport {
   const remainingLedgers =
     params.liveUntilLedger !== null
@@ -170,6 +327,7 @@ function buildEntryReport(params: {
       params.thresholds.warningLedgers,
       params.thresholds.criticalLedgers
     ),
+    foundOnLedger: params.foundOnLedger,
   };
 }
 
@@ -187,7 +345,8 @@ export class SorobanTtlInspector {
   public async inspectContract(
     contractId: string,
     storageKeys: StorageKeySpec[] = [],
-    thresholds: TtlThresholds = DEFAULT_THRESHOLDS
+    thresholds: TtlThresholds = DEFAULT_THRESHOLDS,
+    options?: InspectContractOptions
   ): Promise<ContractInspectionReport> {
     const latest = await this.server.getLatestLedger();
     const currentLedger = latest.sequence;
@@ -198,10 +357,13 @@ export class SorobanTtlInspector {
     );
     const allPrimaryKeys = [instanceKey, ...customKeys];
 
-    const res = await this.server.getLedgerEntries(...allPrimaryKeys);
     const entryMap = new Map<string, rpc.Api.LedgerEntryResult>();
-    for (const item of res.entries ?? []) {
-      entryMap.set(item.key.toXDR("base64"), item);
+    for (let i = 0; i < allPrimaryKeys.length; i += MAX_GET_LEDGER_ENTRIES_BATCH) {
+      const chunk = allPrimaryKeys.slice(i, i + MAX_GET_LEDGER_ENTRIES_BATCH);
+      const res = await this.server.getLedgerEntries(...chunk);
+      for (const item of res.entries ?? []) {
+        entryMap.set(item.key.toXDR("base64"), item);
+      }
     }
 
     const reports: EntryTtlReport[] = [];
@@ -232,9 +394,11 @@ export class SorobanTtlInspector {
           liveUntilLedger: instanceResult.liveUntilLedgerSeq ?? null,
           sizeBytes: val.toXDR().length,
           thresholds,
+          foundOnLedger: true,
         })
       );
     } else {
+      wasmHash = options?.knownWasmHash ?? null;
       reports.push(
         buildEntryReport({
           keyLabel: "Contract Instance",
@@ -245,6 +409,7 @@ export class SorobanTtlInspector {
           liveUntilLedger: null,
           sizeBytes: 0,
           thresholds,
+          foundOnLedger: false,
         })
       );
     }
@@ -264,6 +429,7 @@ export class SorobanTtlInspector {
           liveUntilLedger: wasmItem?.liveUntilLedgerSeq ?? null,
           sizeBytes: wasmItem ? wasmItem.val.toXDR().length : 0,
           thresholds,
+          foundOnLedger: Boolean(wasmItem),
         })
       );
     }
@@ -282,6 +448,7 @@ export class SorobanTtlInspector {
           liveUntilLedger: item?.liveUntilLedgerSeq ?? null,
           sizeBytes: item ? item.val.toXDR().length : 0,
           thresholds,
+          foundOnLedger: Boolean(item),
         })
       );
     });

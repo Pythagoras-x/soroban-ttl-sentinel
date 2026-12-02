@@ -5,8 +5,22 @@ export type EntryKind = "instance" | "wasm" | "persistent" | "temporary";
 export interface StorageKeySpec {
   label?: string;
   durability: "persistent" | "temporary";
-  type: "symbol" | "string" | "u64" | "address";
+  type:
+    | "symbol"
+    | "string"
+    | "u32"
+    | "u64"
+    | "i128"
+    | "bytes"
+    | "address"
+    | "vec"
+    | "xdr";
   value: string;
+}
+
+export interface InspectContractOptions {
+  /** Fallback WASM hash (hex) when the contract instance itself is archived. */
+  knownWasmHash?: string;
 }
 
 export interface TtlThresholds {
@@ -26,6 +40,7 @@ export interface EntryTtlReport {
   estimatedDays: number | null;
   sizeBytes: number;
   status: HealthStatus;
+  foundOnLedger?: boolean;
 }
 
 export interface ContractInspectionReport {
@@ -105,8 +120,10 @@ export interface KeeperResult {
 export interface MonitoredContractConfig {
   label?: string;
   contractId: string;
+  wasmHash?: string;
   storageKeys?: StorageKeySpec[];
   autoExtend?: boolean;
+  autoRestore?: boolean;
   extendToLedgers?: number;
 }
 
@@ -116,12 +133,14 @@ export interface SentinelConfig {
   warningLedgers: number;
   criticalLedgers: number;
   cooldownMs?: number;
+  stateFile?: string;
   alertTargets: AlertTarget[];
   keeper?: {
     enabled: boolean;
     sourcePublicKey?: string;
     secretEnvVar?: string;
     extendToLedgers: number;
+    maxFeeStroops?: number;
   };
   contracts: MonitoredContractConfig[];
 }
