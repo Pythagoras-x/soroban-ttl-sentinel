@@ -1,0 +1,5 @@
+node_modules
+.git
+apps/dashboard/dist
+sentinel.config.json
+.sentinel-state.json

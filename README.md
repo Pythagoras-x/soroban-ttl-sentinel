@@ -86,8 +86,9 @@ Source: [`packages/cli/src/`](packages/cli/src)
 |---|---|
 | `inspect <contractId>` | Queries live TTL of Contract Instance, WASM Bytecode, and optional storage keys |
 | `forecast <contractId>` | Inspects contract entries and projects XLM state-rent costs over custom day horizons |
-| `extend <contractId>` | Builds, simulates (`--dry-run`), or signs & submits an `ExtendFootprintTTL` transaction |
-| `watch` | Runs a continuous (or `--once`) monitor loop with webhook alerts and optional auto-keeper |
+| `extend <contractId>` | Builds, simulates (`--dry-run`), or signs & submits batched `ExtendFootprintTTL` transactions |
+| `restore <contractId>` | Builds, simulates (`--dry-run`), or signs & submits `RestoreFootprint` for archived persistent/instance/WASM entries |
+| `watch` | Runs a continuous (or `--once`) monitor loop with webhook alerts, state persistence, and optional auto-keeper |
 | `init` | Writes a starter `sentinel.config.json` in the current directory |
 
 ### CLI Flags
@@ -96,12 +97,14 @@ Source: [`packages/cli/src/`](packages/cli/src)
 |---|---|---|
 | `--network <testnet\|mainnet>` | `testnet` | Target Stellar network preset |
 | `--rpc <url>` | Network default | Custom Soroban RPC endpoint |
-| `--keys <spec,...>` | `""` | Comma-separated custom storage keys: `<persistent\|temporary>:<symbol\|string\|u64\|address>:<value>` |
+| `--keys <spec,...>` | `""` | Comma-separated custom storage keys: `<persistent\|temporary>:<symbol\|string\|u32\|u64\|i128\|bytes\|address\|vec\|xdr>:<value>` |
+| `--wasm-hash <hex>` | — | Known WASM hash fallback when the contract instance itself is archived |
 | `--horizons <days,...>` | `30,90,180,365` | Rent forecast horizons in days |
 | `--extend-to <ledgers>` | `518400` | Target TTL extension in ledgers (~30 days at 17,280 ledgers/day) |
-| `--source <G...>` | — | Source Stellar public key for `extend` transaction |
+| `--max-fee <stroops>` | — | Maximum fee per batch transaction in stroops (aborts if simulated fee exceeds cap) |
+| `--source <G...>` | — | Source Stellar public key for `extend` / `restore` transaction |
 | `--secret <S...>` | — | Optional secret key to sign and submit (omit for `--dry-run` simulation) |
-| `--dry-run` | `false` | Simulate `ExtendFootprintTTL` and return fee + unsigned XDR without submitting |
+| `--dry-run` | `false` | Simulate `ExtendFootprintTTL` / `RestoreFootprint` and return fee + unsigned XDR without submitting |
 | `--config <path>` | `sentinel.config.json` | Config file path for `watch` |
 | `--interval <seconds>` | `300` | Polling interval for `watch` |
 | `--once` | `false` | Run a single `watch` cycle and exit |
@@ -178,18 +181,21 @@ stroops = ceil(sizeBytes * extendLedgers * writeFeePerKbStroops / (1024 * rateDe
 Default `DEFAULT_RENT_PARAMS`:
 - `writeFeePerKbStroops`: `1,950`
 - `persistentRateDenominator`: `4,096` (used for `instance`, `wasm`, `persistent`)
-- `temporaryRateDenominator`: `2,048` (used for `temporary`)
+- `temporaryRateDenominator`: `65,536` (used for `temporary` — 16× cheaper than persistent)
+
+Use `fetchNetworkRentParams(server)` to query live on-chain `ConfigSetting` entries (`configSettingStateArchival` and `configSettingContractLedgerCostV0`) with automatic fallback to `DEFAULT_RENT_PARAMS`.
 
 ```ts
-import { forecastContractRent } from "@soroban-sentinel/core";
+import { fetchNetworkRentParams, forecastContractRent } from "@soroban-sentinel/core";
 
-const forecast = forecastContractRent(report, [30, 90, 180, 365]);
+const rentParams = await fetchNetworkRentParams(inspector.server);
+const forecast = forecastContractRent(report, [30, 90, 180, 365], rentParams);
 console.log(forecast.totalBytes, forecast.horizons);
 ```
 
 ### 3. Automated Keeper (`SorobanTtlKeeper`)
 
-Builds `Operation.extendFootprintTtl` (with `readOnly` footprint) or `Operation.restoreFootprint` (with `readWrite` footprint) transactions, prepares them via `rpc.Server.prepareTransaction`, and either returns the simulated fee + unsigned XDR (`dryRun: true`) or signs & submits them:
+Builds `Operation.extendFootprintTtl` (with `readOnly` footprint) or `Operation.restoreFootprint` (with `readWrite` footprint) transactions in configurable batches (`batchSize`, default `20`), prepares them via `rpc.Server.prepareTransaction`, enforces optional `maxFeeStroops` caps, and either returns the simulated fee + unsigned XDR (`dryRun: true`) or signs, submits, and polls `getTransaction` until ledger confirmation (`confirmed` / `failed` / `timeout`):
 
 ```ts
 import { SorobanTtlKeeper } from "@soroban-sentinel/core";
@@ -206,7 +212,7 @@ console.log("Simulated fee (stroops):", sim.estimatedFeeStroops);
 
 ### 4. Multi-Channel Alerter (`AlertDispatcher`)
 
-Formats payloads for **Slack** (Block Kit), **Discord** (color-coded Embeds), and **generic JSON webhooks**, with built-in per-target cooldown deduplication (default `3,600,000 ms` = 1 hour).
+Formats payloads for **Slack** (Block Kit), **Discord** (color-coded Embeds), and **generic JSON webhooks**, with per-target cooldown deduplication (default `3,600,000 ms` = 1 hour, applied only on successful HTTP delivery), 10s request timeouts, `RESOLVED` recovery notifications when a contract returns to `healthy`, and `exportState()` / `importState()` for daemon restart persistence.
 
 ```ts
 import { AlertDispatcher } from "@soroban-sentinel/core";
@@ -266,11 +272,11 @@ See [`sentinel.config.example.json`](sentinel.config.example.json):
 
 Source: [`apps/dashboard/src/`](apps/dashboard/src)
 
-- **Network Switcher:** Toggle between Stellar **Testnet** and **Mainnet** with live latest-ledger tracking.
-- **Live Contract Inspector:** Pre-loaded with Testnet contract `CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI`; inspect any `C...` contract and optional custom storage keys directly from the browser.
-- **TTL Health Table:** Visualizes `liveUntilLedger`, remaining ledgers, estimated days progress bar, XDR byte size, health badge, and a one-click copyable `extend` CLI command.
-- **XLM State-Rent Cards:** Displays 30 / 90 / 180 / 365-day XLM rent projections.
-- **Interactive Config Generator:** Configure Slack/Discord/Webhook targets, warning/critical day thresholds, and auto-extend keeper settings, then copy or download `sentinel.config.json`.
+- **Network Switcher & Auto-Refresh:** Toggle between Stellar **Testnet** and **Mainnet** with live latest-ledger tracking, custom RPC URL override, and optional 30s / 60s auto-refresh polling.
+- **Live Contract Inspector:** Pre-loaded with Testnet contract `CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI`; inspect any `C...` contract and custom storage keys (`symbol`, `string`, `u32`, `u64`, `i128`, `bytes`, `address`, `vec`, `xdr`) directly from the browser.
+- **TTL Health Table & In-Browser Tx Simulation:** Visualizes `liveUntilLedger`, remaining ledgers, estimated days progress bar, XDR byte size, health badge, a copyable `extend` CLI command, and an in-browser **Extend / Restore dry-run simulator** returning estimated fees and unsigned XDR.
+- **XLM State-Rent Cards:** Displays 30 / 90 / 180 / 365-day XLM rent projections using live on-chain `ConfigSetting` parameters.
+- **Interactive Config Generator:** Configure Slack/Discord/Webhook targets, warning/critical day thresholds, custom RPC, keeper `G...` source, `maxFeeStroops`, `autoExtend`, and `autoRestore`, then copy or download `sentinel.config.json`.
 
 ---
 
@@ -332,6 +338,15 @@ pnpm run dev:dashboard
 cp sentinel.config.example.json sentinel.config.json
 export SOROBAN_KEEPER_SECRET="S..."   # only if keeper.enabled = true
 node packages/cli/dist/index.js watch --config sentinel.config.json --interval 300
+```
+
+### Run with Docker
+```bash
+docker build -t soroban-ttl-sentinel .
+docker run --rm \
+  -v $(pwd)/sentinel.config.json:/app/sentinel.config.json:ro \
+  -e SOROBAN_KEEPER_SECRET="S..." \
+  soroban-ttl-sentinel watch --config /app/sentinel.config.json --interval 300
 ```
 
 ---
