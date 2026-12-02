@@ -1,3 +1,4 @@
+import { rpc, xdr } from "@stellar/stellar-sdk";
 import { LEDGERS_PER_DAY } from "./rpc-inspector.js";
 import type {
   ContractInspectionReport,
@@ -8,21 +9,74 @@ import type {
 } from "./types.js";
 
 export interface RentRateParams {
-  /** Base write fee per 1 KB in stroops (Protocol 20+ baseline ~1,950 stroops/KB). */
+  /** Base write/rent fee per 1 KB in stroops (Protocol 20+ baseline ~1,950 stroops/KB). */
   writeFeePerKbStroops: number;
   /** Persistent rent rate denominator (4,096 in Stellar Mainnet config). */
   persistentRateDenominator: number;
-  /** Temporary rent rate denominator (2,048 in Stellar Mainnet config — ~2x persistent). */
+  /** Temporary rent rate denominator (65,536 in Stellar Mainnet config — 16x cheaper than persistent). */
   temporaryRateDenominator: number;
 }
 
 export const DEFAULT_RENT_PARAMS: RentRateParams = {
   writeFeePerKbStroops: 1_950,
   persistentRateDenominator: 4_096,
-  temporaryRateDenominator: 2_048,
+  temporaryRateDenominator: 65_536,
 };
 
 const STROOPS_PER_XLM = 10_000_000;
+
+/**
+ * Fetch live Soroban state-rent parameters from on-chain ConfigSetting entries,
+ * falling back to DEFAULT_RENT_PARAMS on any missing field or RPC error.
+ */
+export async function fetchNetworkRentParams(
+  server: rpc.Server
+): Promise<RentRateParams> {
+  const params: RentRateParams = { ...DEFAULT_RENT_PARAMS };
+  try {
+    const archivalKey = xdr.LedgerKey.configSetting(
+      new xdr.LedgerKeyConfigSetting({
+        configSettingId: xdr.ConfigSettingId.configSettingStateArchival,
+      })
+    );
+    const ledgerCostKey = xdr.LedgerKey.configSetting(
+      new xdr.LedgerKeyConfigSetting({
+        configSettingId: xdr.ConfigSettingId.configSettingContractLedgerCostV0,
+      })
+    );
+
+    const res = await server.getLedgerEntries(archivalKey, ledgerCostKey);
+    for (const item of res.entries ?? []) {
+      const val = item.val;
+      if (val.type !== "configSetting") continue;
+      const cs = val.configSetting;
+      if (cs.type === "configSettingStateArchival") {
+        const persistentDenom = Number(
+          cs.stateArchivalSettings.persistentRentRateDenominator.toString()
+        );
+        const tempDenom = Number(
+          cs.stateArchivalSettings.tempRentRateDenominator.toString()
+        );
+        if (Number.isFinite(persistentDenom) && persistentDenom > 0) {
+          params.persistentRateDenominator = persistentDenom;
+        }
+        if (Number.isFinite(tempDenom) && tempDenom > 0) {
+          params.temporaryRateDenominator = tempDenom;
+        }
+      } else if (cs.type === "configSettingContractLedgerCostV0") {
+        const fee1Kb = Number(
+          cs.contractLedgerCost.rentFee1KbSorobanStateSizeLow.toString()
+        );
+        if (Number.isFinite(fee1Kb) && fee1Kb > 0) {
+          params.writeFeePerKbStroops = fee1Kb;
+        }
+      }
+    }
+  } catch {
+    // Fall back to DEFAULT_RENT_PARAMS when RPC does not expose ConfigSetting entries
+  }
+  return params;
+}
 
 /**
  * Estimate Soroban state-rent cost in stroops and XLM for extending an entry's TTL.
@@ -41,6 +95,10 @@ export function forecastEntryRent(
     kind === "temporary"
       ? params.temporaryRateDenominator
       : params.persistentRateDenominator;
+
+  if (denominator <= 0 || params.writeFeePerKbStroops <= 0) {
+    throw new Error("Rent rate parameters must be positive");
+  }
 
   // Rent = ceil(sizeBytes * extendLedgers * writeFeePerKb / (1024 * denominator))
   const numerator =

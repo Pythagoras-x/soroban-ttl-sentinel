@@ -10,7 +10,7 @@ describe("rent-calculator", () => {
 
     expect(p30.stroops).toBeGreaterThan(0n);
     expect(Number(p60.stroops)).toBeCloseTo(Number(p30.stroops) * 2, -1);
-    expect(Number(t30.stroops)).toBeGreaterThan(Number(p30.stroops));
+    expect(Number(t30.stroops)).toBeLessThan(Number(p30.stroops));
   });
 
   it("forecasts multi-horizon contract rent totals across all tracked entries", () => {
