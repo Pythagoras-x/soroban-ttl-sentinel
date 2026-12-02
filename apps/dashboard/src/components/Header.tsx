@@ -4,12 +4,16 @@ import type { NetworkPreset } from "@soroban-sentinel/core";
 interface HeaderProps {
   network: NetworkPreset;
   currentLedger: number | null;
+  autoRefreshSec: 0 | 30 | 60;
+  onAutoRefreshChange: (sec: 0 | 30 | 60) => void;
   onNetworkChange: (network: NetworkPreset) => void;
 }
 
 export function Header({
   network,
   currentLedger,
+  autoRefreshSec,
+  onAutoRefreshChange,
   onNetworkChange,
 }: HeaderProps) {
   return (
@@ -41,6 +45,19 @@ export function Header({
               Ledger {currentLedger.toLocaleString()}
             </span>
           )}
+
+          <select
+            aria-label="Auto-refresh interval"
+            value={autoRefreshSec}
+            onChange={(e) =>
+              onAutoRefreshChange(Number(e.target.value) as 0 | 30 | 60)
+            }
+            className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 focus:border-amber-500 focus:outline-none"
+          >
+            <option value={0}>Manual</option>
+            <option value={30}>Poll 30s</option>
+            <option value={60}>Poll 60s</option>
+          </select>
 
           <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1">
             {(["testnet", "mainnet"] as const).map((net) => (

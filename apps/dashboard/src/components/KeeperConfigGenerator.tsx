@@ -1,15 +1,26 @@
 import { useState } from "react";
 import { Check, Copy, Download, Shield } from "lucide-react";
-import type { NetworkPreset, SentinelConfig } from "@soroban-sentinel/core";
+import {
+  LEDGERS_PER_DAY,
+  type NetworkPreset,
+  type SentinelConfig,
+  type StorageKeySpec,
+} from "@soroban-sentinel/core";
 
 interface KeeperConfigGeneratorProps {
   contractId: string;
   network: NetworkPreset;
+  rpcUrl?: string;
+  storageKeys?: StorageKeySpec[];
+  wasmHash?: string | null;
 }
 
 export function KeeperConfigGenerator({
   contractId,
   network,
+  rpcUrl,
+  storageKeys = [],
+  wasmHash,
 }: KeeperConfigGeneratorProps) {
   const [targetType, setTargetType] = useState<"slack" | "discord" | "webhook">(
     "slack"
@@ -20,26 +31,34 @@ export function KeeperConfigGenerator({
   const [warningDays, setWarningDays] = useState(7);
   const [criticalDays, setCriticalDays] = useState(2);
   const [autoExtend, setAutoExtend] = useState(true);
+  const [autoRestore, setAutoRestore] = useState(false);
+  const [sourcePublicKey, setSourcePublicKey] = useState("G...");
+  const [extendDays, setExtendDays] = useState(30);
+  const [maxFeeStroops, setMaxFeeStroops] = useState(10_000_000);
   const [copied, setCopied] = useState(false);
 
   const config: SentinelConfig = {
     network,
-    warningLedgers: warningDays * 17_280,
-    criticalLedgers: criticalDays * 17_280,
+    ...(rpcUrl ? { rpcUrl } : {}),
+    warningLedgers: warningDays * LEDGERS_PER_DAY,
+    criticalLedgers: criticalDays * LEDGERS_PER_DAY,
     cooldownMs: 3_600_000,
     alertTargets: webhookUrl.trim() ? [{ type: targetType, url: webhookUrl.trim() }] : [],
     keeper: {
-      enabled: autoExtend,
-      sourcePublicKey: "G...",
+      enabled: autoExtend || autoRestore,
+      sourcePublicKey: sourcePublicKey.trim() || "G...",
       secretEnvVar: "SOROBAN_KEEPER_SECRET",
-      extendToLedgers: 518_400,
+      extendToLedgers: extendDays * LEDGERS_PER_DAY,
+      maxFeeStroops,
     },
     contracts: [
       {
         label: "Primary Soroban Contract",
         contractId,
-        storageKeys: [],
+        ...(wasmHash ? { wasmHash } : {}),
+        storageKeys,
         autoExtend,
+        autoRestore,
       },
     ],
   };
@@ -150,15 +169,57 @@ export function KeeperConfigGenerator({
             />
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={autoExtend}
-              onChange={(e) => setAutoExtend(e.target.checked)}
-              className="accent-amber-400"
-            />
-            Enable automated ExtendFootprintTTL keeper (30-day renewal)
-          </label>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="block text-xs text-slate-400">Keeper (G...)</label>
+              <input
+                value={sourcePublicKey}
+                onChange={(e) => setSourcePublicKey(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Extend (days)</label>
+              <input
+                type="number"
+                min={1}
+                value={extendDays}
+                onChange={(e) => setExtendDays(Math.max(1, Number(e.target.value) || 30))}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Max Fee (stroops)</label>
+              <input
+                type="number"
+                min={100}
+                value={maxFeeStroops}
+                onChange={(e) => setMaxFeeStroops(Math.max(100, Number(e.target.value) || 10_000_000))}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-4">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={autoExtend}
+                onChange={(e) => setAutoExtend(e.target.checked)}
+                className="accent-amber-400"
+              />
+              Auto-Extend (ExtendFootprintTTL)
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={autoRestore}
+                onChange={(e) => setAutoRestore(e.target.checked)}
+                className="accent-amber-400"
+              />
+              Auto-Restore (RestoreFootprint)
+            </label>
+          </div>
         </div>
 
         <pre className="max-h-60 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-emerald-300">
