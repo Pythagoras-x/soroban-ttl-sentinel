@@ -13,7 +13,8 @@
     "enabled": false,
     "sourcePublicKey": "G...",
     "secretEnvVar": "SOROBAN_KEEPER_SECRET",
-    "extendToLedgers": 518400
+    "extendToLedgers": 518400,
+    "maxFeeStroops": 10000000
   },
   "contracts": [
     {
@@ -27,7 +28,8 @@
           "value": "Config"
         }
       ],
-      "autoExtend": false
+      "autoExtend": false,
+      "autoRestore": false
     }
   ]
 }
