@@ -15,12 +15,20 @@ const PASSPHRASES: Record<NetworkPreset, string> = {
   mainnet: Networks.PUBLIC,
 };
 
+const DEFAULT_BATCH_SIZE = 20;
+const DEFAULT_POLL_TIMEOUT_MS = 30_000;
+const DEFAULT_POLL_INTERVAL_MS = 2_000;
+
 export interface ExtendEntriesParams {
   ledgerKeysXdr: string[];
   extendToLedgers: number;
   sourcePublicKey: string;
   secretKey?: string;
   dryRun?: boolean;
+  maxFeeStroops?: number;
+  batchSize?: number;
+  pollTimeoutMs?: number;
+  pollIntervalMs?: number;
 }
 
 export interface RestoreEntriesParams {
@@ -28,6 +36,10 @@ export interface RestoreEntriesParams {
   sourcePublicKey: string;
   secretKey?: string;
   dryRun?: boolean;
+  maxFeeStroops?: number;
+  batchSize?: number;
+  pollTimeoutMs?: number;
+  pollIntervalMs?: number;
 }
 
 function buildFootprintData(
@@ -49,6 +61,10 @@ function buildFootprintData(
   });
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class SorobanTtlKeeper {
   public readonly network: NetworkPreset;
   public readonly rpcUrl: string;
@@ -62,111 +78,199 @@ export class SorobanTtlKeeper {
     this.server = new rpc.Server(this.rpcUrl);
   }
 
-  public async extendEntries(
-    params: ExtendEntriesParams
-  ): Promise<KeeperResult> {
+  private async waitForConfirmation(
+    txHash: string,
+    pollTimeoutMs: number,
+    pollIntervalMs: number
+  ): Promise<
+    | { status: "confirmed"; ledger: number }
+    | { status: "failed"; error: string }
+    | { status: "timeout"; error: string }
+  > {
+    const deadline = Date.now() + pollTimeoutMs;
+    while (Date.now() < deadline) {
+      const res = await this.server.getTransaction(txHash);
+      if (res.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return { status: "confirmed", ledger: res.ledger };
+      }
+      if (res.status === rpc.Api.GetTransactionStatus.FAILED) {
+        return {
+          status: "failed",
+          error: `Transaction ${txHash} failed on ledger ${res.ledger}`,
+        };
+      }
+      await sleep(pollIntervalMs);
+    }
+    return {
+      status: "timeout",
+      error: `Timed out waiting for transaction ${txHash} confirmation after ${pollTimeoutMs}ms`,
+    };
+  }
+
+  private async executeBatched(params: {
+    action: "extend" | "restore";
+    ledgerKeysXdr: string[];
+    extendToLedgers?: number;
+    sourcePublicKey: string;
+    secretKey?: string;
+    dryRun?: boolean;
+    maxFeeStroops?: number;
+    batchSize?: number;
+    pollTimeoutMs?: number;
+    pollIntervalMs?: number;
+  }): Promise<KeeperResult> {
     if (params.ledgerKeysXdr.length === 0) {
       return {
-        action: "extend",
+        action: params.action,
         dryRun: Boolean(params.dryRun),
         entryCount: 0,
         status: "noop",
       };
     }
 
-    const keys = params.ledgerKeysXdr.map((b64) =>
+    const batchSize = Math.max(1, params.batchSize ?? DEFAULT_BATCH_SIZE);
+    const pollTimeoutMs = params.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
+    const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    const isDryRun = Boolean(params.dryRun) || !params.secretKey;
+
+    const allKeys = params.ledgerKeysXdr.map((b64) =>
       xdr.LedgerKey.fromXDR(b64, "base64")
     );
-    const account = await this.server.getAccount(params.sourcePublicKey);
 
-    const tx = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: this.networkPassphrase,
-    })
-      .addOperation(
-        Operation.extendFootprintTtl({ extendTo: params.extendToLedgers })
-      )
-      .setSorobanData(buildFootprintData(keys, []))
-      .setTimeout(60)
-      .build();
+    const batches: xdr.LedgerKey[][] = [];
+    for (let i = 0; i < allKeys.length; i += batchSize) {
+      batches.push(allKeys.slice(i, i + batchSize));
+    }
 
-    const prepared = await this.server.prepareTransaction(tx);
+    let totalFeeStroops = 0n;
+    const unsignedXdrs: string[] = [];
+    const txHashes: string[] = [];
+    let lastLedger: number | undefined;
 
-    if (params.dryRun || !params.secretKey) {
+    for (const batch of batches) {
+      const account = await this.server.getAccount(params.sourcePublicKey);
+      const operation =
+        params.action === "extend"
+          ? Operation.extendFootprintTtl({
+              extendTo: params.extendToLedgers ?? 518_400,
+            })
+          : Operation.restoreFootprint({});
+      const footprint =
+        params.action === "extend"
+          ? buildFootprintData(batch, [])
+          : buildFootprintData([], batch);
+
+      const tx = new TransactionBuilder(account, {
+        fee: BASE_FEE,
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(operation)
+        .setSorobanData(footprint)
+        .setTimeout(60)
+        .build();
+
+      const prepared = await this.server.prepareTransaction(tx);
+      const batchFee = BigInt(prepared.fee);
+      totalFeeStroops += batchFee;
+
+      if (
+        params.maxFeeStroops !== undefined &&
+        batchFee > BigInt(params.maxFeeStroops)
+      ) {
+        throw new Error(
+          `Prepared fee (${batchFee.toString()} stroops) exceeds maxFeeStroops (${params.maxFeeStroops})`
+        );
+      }
+
+      if (isDryRun) {
+        unsignedXdrs.push(prepared.toXDR());
+        continue;
+      }
+
+      prepared.sign(Keypair.fromSecret(params.secretKey!));
+      const sent = await this.server.sendTransaction(prepared);
+
+      if (sent.status === "ERROR") {
+        return {
+          action: params.action,
+          dryRun: false,
+          entryCount: allKeys.length,
+          extendToLedgers: params.extendToLedgers,
+          estimatedFeeStroops: totalFeeStroops.toString(),
+          txHash: sent.hash,
+          txHashes: txHashes.length > 0 ? txHashes : undefined,
+          batchCount: batches.length,
+          error: `sendTransaction returned ERROR for batch (${sent.hash})`,
+          status: "failed",
+        };
+      }
+
+      txHashes.push(sent.hash);
+      const confirmation = await this.waitForConfirmation(
+        sent.hash,
+        pollTimeoutMs,
+        pollIntervalMs
+      );
+      if (confirmation.status !== "confirmed") {
+        return {
+          action: params.action,
+          dryRun: false,
+          entryCount: allKeys.length,
+          extendToLedgers: params.extendToLedgers,
+          estimatedFeeStroops: totalFeeStroops.toString(),
+          txHash: sent.hash,
+          txHashes,
+          batchCount: batches.length,
+          error: confirmation.error,
+          status: confirmation.status,
+        };
+      }
+      lastLedger = confirmation.ledger;
+    }
+
+    if (isDryRun) {
       return {
-        action: "extend",
+        action: params.action,
         dryRun: true,
-        entryCount: keys.length,
+        entryCount: allKeys.length,
         extendToLedgers: params.extendToLedgers,
-        estimatedFeeStroops: prepared.fee,
-        unsignedXdr: prepared.toXDR(),
+        estimatedFeeStroops: totalFeeStroops.toString(),
+        unsignedXdr: unsignedXdrs[0],
+        unsignedXdrs,
+        batchCount: batches.length,
         status: "simulated",
       };
     }
 
-    prepared.sign(Keypair.fromSecret(params.secretKey));
-    const sent = await this.server.sendTransaction(prepared);
-
     return {
-      action: "extend",
+      action: params.action,
       dryRun: false,
-      entryCount: keys.length,
+      entryCount: allKeys.length,
       extendToLedgers: params.extendToLedgers,
-      estimatedFeeStroops: prepared.fee,
-      txHash: sent.hash,
-      status: "submitted",
+      estimatedFeeStroops: totalFeeStroops.toString(),
+      txHash: txHashes[txHashes.length - 1],
+      txHashes,
+      batchCount: batches.length,
+      ledger: lastLedger,
+      status: "confirmed",
     };
+  }
+
+  public async extendEntries(
+    params: ExtendEntriesParams
+  ): Promise<KeeperResult> {
+    return this.executeBatched({
+      action: "extend",
+      ...params,
+    });
   }
 
   public async restoreEntries(
     params: RestoreEntriesParams
   ): Promise<KeeperResult> {
-    if (params.ledgerKeysXdr.length === 0) {
-      return {
-        action: "restore",
-        dryRun: Boolean(params.dryRun),
-        entryCount: 0,
-        status: "noop",
-      };
-    }
-
-    const keys = params.ledgerKeysXdr.map((b64) =>
-      xdr.LedgerKey.fromXDR(b64, "base64")
-    );
-    const account = await this.server.getAccount(params.sourcePublicKey);
-
-    const tx = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: this.networkPassphrase,
-    })
-      .addOperation(Operation.restoreFootprint({}))
-      .setSorobanData(buildFootprintData([], keys))
-      .setTimeout(60)
-      .build();
-
-    const prepared = await this.server.prepareTransaction(tx);
-
-    if (params.dryRun || !params.secretKey) {
-      return {
-        action: "restore",
-        dryRun: true,
-        entryCount: keys.length,
-        estimatedFeeStroops: prepared.fee,
-        unsignedXdr: prepared.toXDR(),
-        status: "simulated",
-      };
-    }
-
-    prepared.sign(Keypair.fromSecret(params.secretKey));
-    const sent = await this.server.sendTransaction(prepared);
-
-    return {
+    return this.executeBatched({
       action: "restore",
-      dryRun: false,
-      entryCount: keys.length,
-      estimatedFeeStroops: prepared.fee,
-      txHash: sent.hash,
-      status: "submitted",
-    };
+      ...params,
+    });
   }
 }

@@ -96,6 +96,7 @@ export interface AlertPayload {
   currentLedger: number;
   affectedEntries: EntryTtlReport[];
   timestamp: string;
+  resolved?: boolean;
 }
 
 export interface AlertDeliveryResult {
@@ -113,8 +114,13 @@ export interface KeeperResult {
   extendToLedgers?: number;
   estimatedFeeStroops?: string;
   txHash?: string;
+  txHashes?: string[];
   unsignedXdr?: string;
-  status: "simulated" | "submitted" | "noop";
+  unsignedXdrs?: string[];
+  batchCount?: number;
+  ledger?: number;
+  error?: string;
+  status: "simulated" | "submitted" | "confirmed" | "failed" | "timeout" | "noop";
 }
 
 export interface MonitoredContractConfig {
