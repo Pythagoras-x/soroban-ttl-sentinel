@@ -294,7 +294,7 @@ soroban-ttl-sentinel/
 │   │   │   ├── keeper.ts            # SorobanTtlKeeper (extendEntries / restoreEntries)
 │   │   │   ├── alerter.ts           # AlertDispatcher (Slack, Discord, Webhook + cooldown)
 │   │   │   ├── types.ts
-│   │   │   └── __tests__/           # Vitest unit suites (7 tests)
+│   │   │   └── __tests__/           # Vitest unit suites (16 tests)
 │   │   └── package.json
 │   └── cli/
 │       ├── src/
@@ -364,6 +364,12 @@ docker run --rm \
 1. **M1 — Core, CLI & Live Dashboard** *(Current)*: Live RPC TTL inspection, XLM rent forecasting, Slack/Discord/webhook alerting, `ExtendFootprintTTL` / `RestoreFootprint` keeper, and web UI.
 2. **M2 — Automatic Key Discovery**: Ledger-event and contract-invocation indexing to automatically discover active `Persistent` keys without manual key lists.
 3. **M3 — Production Observability**: Prometheus `/metrics` exporter, Docker image, and multi-protocol hosted monitoring.
+
+---
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, test/build verification, and PR guidelines, and review our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ---
 

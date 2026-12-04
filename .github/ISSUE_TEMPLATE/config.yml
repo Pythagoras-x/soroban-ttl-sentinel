@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Project Documentation & Quickstart
+    url: https://github.com/Pythagoras-x/soroban-ttl-sentinel#readme
+    about: Check the README for CLI flags, SDK reference, and configuration examples.
