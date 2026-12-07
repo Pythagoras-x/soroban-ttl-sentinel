@@ -8,6 +8,7 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { DEFAULT_RPC_URLS } from "./rpc-inspector.js";
+import { createRpcServer, withRpcRetry } from "./rpc-utils.js";
 import type { KeeperResult, NetworkPreset } from "./types.js";
 
 const PASSPHRASES: Record<NetworkPreset, string> = {
@@ -40,6 +41,7 @@ export interface RestoreEntriesParams {
   batchSize?: number;
   pollTimeoutMs?: number;
   pollIntervalMs?: number;
+  skipInvalidKeys?: boolean;
 }
 
 function buildFootprintData(
@@ -65,17 +67,39 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function extractSendErrorDetail(sent: rpc.Api.SendTransactionResponse): string {
+  const errObj = (sent as { errorResult?: unknown }).errorResult;
+  if (!errObj) return "";
+  try {
+    const maybeResult = errObj as {
+      result?: () => { switch?: () => { name?: string } };
+      toXDR?: (fmt: string) => string;
+    };
+    const codeName = maybeResult.result?.()?.switch?.()?.name;
+    if (codeName) return `: ${codeName}`;
+    const xdrStr = maybeResult.toXDR?.("base64");
+    if (xdrStr) return `: ${xdrStr}`;
+  } catch {
+    // Ignore XDR inspection errors
+  }
+  return `: ${String(errObj)}`;
+}
+
 export class SorobanTtlKeeper {
   public readonly network: NetworkPreset;
   public readonly rpcUrl: string;
   public readonly networkPassphrase: string;
   public readonly server: rpc.Server;
 
-  constructor(network: NetworkPreset = "testnet", rpcUrl?: string) {
+  constructor(
+    network: NetworkPreset = "testnet",
+    rpcUrl?: string,
+    options?: { networkPassphrase?: string }
+  ) {
     this.network = network;
     this.rpcUrl = rpcUrl ?? DEFAULT_RPC_URLS[network];
-    this.networkPassphrase = PASSPHRASES[network];
-    this.server = new rpc.Server(this.rpcUrl);
+    this.networkPassphrase = options?.networkPassphrase ?? PASSPHRASES[network];
+    this.server = createRpcServer(this.rpcUrl);
   }
 
   private async waitForConfirmation(
@@ -89,7 +113,7 @@ export class SorobanTtlKeeper {
   > {
     const deadline = Date.now() + pollTimeoutMs;
     while (Date.now() < deadline) {
-      const res = await this.server.getTransaction(txHash);
+      const res = await withRpcRetry(() => this.server.getTransaction(txHash));
       if (res.status === rpc.Api.GetTransactionStatus.SUCCESS) {
         return { status: "confirmed", ledger: res.ledger };
       }
@@ -107,6 +131,38 @@ export class SorobanTtlKeeper {
     };
   }
 
+  private async buildAndPrepareBatch(params: {
+    action: "extend" | "restore";
+    batch: xdr.LedgerKey[];
+    extendToLedgers?: number;
+    sourcePublicKey: string;
+  }) {
+    const account = await withRpcRetry(() =>
+      this.server.getAccount(params.sourcePublicKey)
+    );
+    const operation =
+      params.action === "extend"
+        ? Operation.extendFootprintTtl({
+            extendTo: params.extendToLedgers ?? 518_400,
+          })
+        : Operation.restoreFootprint({});
+    const footprint =
+      params.action === "extend"
+        ? buildFootprintData(params.batch, [])
+        : buildFootprintData([], params.batch);
+
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(operation)
+      .setSorobanData(footprint)
+      .setTimeout(60)
+      .build();
+
+    return withRpcRetry(() => this.server.prepareTransaction(tx));
+  }
+
   private async executeBatched(params: {
     action: "extend" | "restore";
     ledgerKeysXdr: string[];
@@ -118,6 +174,7 @@ export class SorobanTtlKeeper {
     batchSize?: number;
     pollTimeoutMs?: number;
     pollIntervalMs?: number;
+    skipInvalidKeys?: boolean;
   }): Promise<KeeperResult> {
     if (params.ledgerKeysXdr.length === 0) {
       return {
@@ -145,31 +202,55 @@ export class SorobanTtlKeeper {
     let totalFeeStroops = 0n;
     const unsignedXdrs: string[] = [];
     const txHashes: string[] = [];
+    const skippedKeys: string[] = [];
+    let processedEntries = 0;
+    let executedBatches = 0;
     let lastLedger: number | undefined;
 
     for (const batch of batches) {
-      const account = await this.server.getAccount(params.sourcePublicKey);
-      const operation =
-        params.action === "extend"
-          ? Operation.extendFootprintTtl({
-              extendTo: params.extendToLedgers ?? 518_400,
-            })
-          : Operation.restoreFootprint({});
-      const footprint =
-        params.action === "extend"
-          ? buildFootprintData(batch, [])
-          : buildFootprintData([], batch);
+      let prepared: Awaited<ReturnType<rpc.Server["prepareTransaction"]>>;
+      let activeBatch = batch;
 
-      const tx = new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: this.networkPassphrase,
-      })
-        .addOperation(operation)
-        .setSorobanData(footprint)
-        .setTimeout(60)
-        .build();
+      try {
+        prepared = await this.buildAndPrepareBatch({
+          action: params.action,
+          batch: activeBatch,
+          extendToLedgers: params.extendToLedgers,
+          sourcePublicKey: params.sourcePublicKey,
+        });
+      } catch (err) {
+        if (params.action === "restore" && params.skipInvalidKeys) {
+          const validKeys: xdr.LedgerKey[] = [];
+          for (const singleKey of batch) {
+            try {
+              await this.buildAndPrepareBatch({
+                action: params.action,
+                batch: [singleKey],
+                extendToLedgers: params.extendToLedgers,
+                sourcePublicKey: params.sourcePublicKey,
+              });
+              validKeys.push(singleKey);
+            } catch {
+              skippedKeys.push(singleKey.toXDR("base64"));
+            }
+          }
+          if (validKeys.length === 0) {
+            continue;
+          }
+          activeBatch = validKeys;
+          prepared = await this.buildAndPrepareBatch({
+            action: params.action,
+            batch: activeBatch,
+            extendToLedgers: params.extendToLedgers,
+            sourcePublicKey: params.sourcePublicKey,
+          });
+        } else {
+          throw err;
+        }
+      }
 
-      const prepared = await this.server.prepareTransaction(tx);
+      executedBatches++;
+      processedEntries += activeBatch.length;
       const batchFee = BigInt(prepared.fee);
       totalFeeStroops += batchFee;
 
@@ -188,19 +269,43 @@ export class SorobanTtlKeeper {
       }
 
       prepared.sign(Keypair.fromSecret(params.secretKey!));
-      const sent = await this.server.sendTransaction(prepared);
+
+      let sent = await this.server.sendTransaction(prepared);
+      let tryAgainAttempts = 0;
+      while (sent.status === "TRY_AGAIN_LATER" && tryAgainAttempts < 2) {
+        tryAgainAttempts++;
+        await sleep(pollIntervalMs * tryAgainAttempts);
+        sent = await this.server.sendTransaction(prepared);
+      }
+
+      if (sent.status === "TRY_AGAIN_LATER") {
+        return {
+          action: params.action,
+          dryRun: false,
+          entryCount: processedEntries,
+          extendToLedgers: params.extendToLedgers,
+          estimatedFeeStroops: totalFeeStroops.toString(),
+          txHash: sent.hash,
+          txHashes: txHashes.length > 0 ? txHashes : undefined,
+          batchCount: executedBatches,
+          skippedKeys: skippedKeys.length > 0 ? skippedKeys : undefined,
+          error: `sendTransaction returned TRY_AGAIN_LATER after retries (${sent.hash})`,
+          status: "failed",
+        };
+      }
 
       if (sent.status === "ERROR") {
         return {
           action: params.action,
           dryRun: false,
-          entryCount: allKeys.length,
+          entryCount: processedEntries,
           extendToLedgers: params.extendToLedgers,
           estimatedFeeStroops: totalFeeStroops.toString(),
           txHash: sent.hash,
           txHashes: txHashes.length > 0 ? txHashes : undefined,
-          batchCount: batches.length,
-          error: `sendTransaction returned ERROR for batch (${sent.hash})`,
+          batchCount: executedBatches,
+          skippedKeys: skippedKeys.length > 0 ? skippedKeys : undefined,
+          error: `sendTransaction returned ERROR for batch (${sent.hash})${extractSendErrorDetail(sent)}`,
           status: "failed",
         };
       }
@@ -215,12 +320,13 @@ export class SorobanTtlKeeper {
         return {
           action: params.action,
           dryRun: false,
-          entryCount: allKeys.length,
+          entryCount: processedEntries,
           extendToLedgers: params.extendToLedgers,
           estimatedFeeStroops: totalFeeStroops.toString(),
           txHash: sent.hash,
           txHashes,
-          batchCount: batches.length,
+          batchCount: executedBatches,
+          skippedKeys: skippedKeys.length > 0 ? skippedKeys : undefined,
           error: confirmation.error,
           status: confirmation.status,
         };
@@ -228,16 +334,27 @@ export class SorobanTtlKeeper {
       lastLedger = confirmation.ledger;
     }
 
+    if (processedEntries === 0) {
+      return {
+        action: params.action,
+        dryRun: isDryRun,
+        entryCount: 0,
+        skippedKeys: skippedKeys.length > 0 ? skippedKeys : undefined,
+        status: "noop",
+      };
+    }
+
     if (isDryRun) {
       return {
         action: params.action,
         dryRun: true,
-        entryCount: allKeys.length,
+        entryCount: processedEntries,
         extendToLedgers: params.extendToLedgers,
         estimatedFeeStroops: totalFeeStroops.toString(),
         unsignedXdr: unsignedXdrs[0],
         unsignedXdrs,
-        batchCount: batches.length,
+        batchCount: executedBatches,
+        skippedKeys: skippedKeys.length > 0 ? skippedKeys : undefined,
         status: "simulated",
       };
     }
@@ -245,13 +362,14 @@ export class SorobanTtlKeeper {
     return {
       action: params.action,
       dryRun: false,
-      entryCount: allKeys.length,
+      entryCount: processedEntries,
       extendToLedgers: params.extendToLedgers,
       estimatedFeeStroops: totalFeeStroops.toString(),
       txHash: txHashes[txHashes.length - 1],
       txHashes,
-      batchCount: batches.length,
+      batchCount: executedBatches,
       ledger: lastLedger,
+      skippedKeys: skippedKeys.length > 0 ? skippedKeys : undefined,
       status: "confirmed",
     };
   }

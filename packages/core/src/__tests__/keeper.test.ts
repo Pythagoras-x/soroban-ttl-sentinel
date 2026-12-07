@@ -144,4 +144,95 @@ describe("SorobanTtlKeeper", () => {
     expect(res.status).toBe("failed");
     expect(res.txHash).toBe("errhash");
   });
+
+  it("retries TRY_AGAIN_LATER and fails fast if still TRY_AGAIN_LATER", async () => {
+    const keeper = new SorobanTtlKeeper("testnet");
+    vi.spyOn(keeper.server, "getAccount").mockResolvedValue(
+      new Account(SOURCE_KP.publicKey(), "100")
+    );
+    vi.spyOn(keeper.server, "prepareTransaction").mockResolvedValue(
+      makeMockPreparedTx("1200") as never
+    );
+    const sendSpy = vi.spyOn(keeper.server, "sendTransaction").mockResolvedValue({
+      status: "TRY_AGAIN_LATER",
+      hash: "tryhash",
+      latestLedger: 1,
+    } as never);
+    const getTxSpy = vi.spyOn(keeper.server, "getTransaction");
+
+    const res = await keeper.extendEntries({
+      ledgerKeysXdr: [SAMPLE_KEY_XDR],
+      extendToLedgers: 518_400,
+      sourcePublicKey: SOURCE_KP.publicKey(),
+      secretKey: SOURCE_KP.secret(),
+      pollIntervalMs: 1,
+    });
+
+    expect(sendSpy).toHaveBeenCalledTimes(3);
+    expect(getTxSpy).not.toHaveBeenCalled();
+    expect(res.status).toBe("failed");
+    expect(res.error).toContain("TRY_AGAIN_LATER");
+  });
+
+  it("continues to confirmation on DUPLICATE and supports custom networkPassphrase", async () => {
+    const customPassphrase = "Standalone Network ; February 2017";
+    const keeper = new SorobanTtlKeeper("testnet", "http://localhost:8000/rpc", {
+      networkPassphrase: customPassphrase,
+    });
+    expect(keeper.networkPassphrase).toBe(customPassphrase);
+
+    vi.spyOn(keeper.server, "getAccount").mockResolvedValue(
+      new Account(SOURCE_KP.publicKey(), "100")
+    );
+    vi.spyOn(keeper.server, "prepareTransaction").mockResolvedValue(
+      makeMockPreparedTx("1200") as never
+    );
+    vi.spyOn(keeper.server, "sendTransaction").mockResolvedValue({
+      status: "DUPLICATE",
+      hash: "duphash",
+      latestLedger: 1,
+    } as never);
+    vi.spyOn(keeper.server, "getTransaction").mockResolvedValue({
+      status: rpc.Api.GetTransactionStatus.SUCCESS,
+      ledger: 456,
+    } as never);
+
+    const res = await keeper.extendEntries({
+      ledgerKeysXdr: [SAMPLE_KEY_XDR],
+      extendToLedgers: 518_400,
+      sourcePublicKey: SOURCE_KP.publicKey(),
+      secretKey: SOURCE_KP.secret(),
+      pollIntervalMs: 1,
+    });
+
+    expect(res.status).toBe("confirmed");
+    expect(res.ledger).toBe(456);
+  });
+
+  it("skips invalid keys during restore when skipInvalidKeys is true", async () => {
+    const keeper = new SorobanTtlKeeper("testnet");
+    vi.spyOn(keeper.server, "getAccount").mockResolvedValue(
+      new Account(SOURCE_KP.publicKey(), "100")
+    );
+    const otherContractKey = buildInstanceLedgerKey(
+      "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
+    ).toXDR("base64");
+
+    vi.spyOn(keeper.server, "prepareTransaction")
+      .mockRejectedValueOnce(new Error("Entry does not exist"))
+      .mockResolvedValueOnce(makeMockPreparedTx("1000") as never)
+      .mockRejectedValueOnce(new Error("Entry does not exist"))
+      .mockResolvedValueOnce(makeMockPreparedTx("1000") as never);
+
+    const res = await keeper.restoreEntries({
+      ledgerKeysXdr: [SAMPLE_KEY_XDR, otherContractKey],
+      sourcePublicKey: SOURCE_KP.publicKey(),
+      dryRun: true,
+      skipInvalidKeys: true,
+    });
+
+    expect(res.status).toBe("simulated");
+    expect(res.entryCount).toBe(1);
+    expect(res.skippedKeys).toEqual([otherContractKey]);
+  });
 });

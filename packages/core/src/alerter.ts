@@ -3,6 +3,7 @@ import type {
   AlertPayload,
   AlertTarget,
   ContractInspectionReport,
+  OperationalAlertPayload,
 } from "./types.js";
 
 const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
@@ -95,6 +96,43 @@ export function formatDiscordPayload(
   };
 }
 
+function formatOperationalSlackPayload(
+  payload: OperationalAlertPayload
+): Record<string, unknown> {
+  const contractLine = payload.contractId
+    ? `\nContract: \`${payload.contractId}\``
+    : "";
+  return {
+    text: `[Soroban TTL Sentinel] ${payload.severity.toUpperCase()} — ${payload.title}`,
+    blocks: [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*Soroban TTL Sentinel — ${payload.title}*\nSeverity: \`${payload.severity.toUpperCase()}\` · Network: \`${payload.network}\`${contractLine}\n${payload.message}`,
+        },
+      },
+    ],
+  };
+}
+
+function formatOperationalDiscordPayload(
+  payload: OperationalAlertPayload
+): Record<string, unknown> {
+  return {
+    embeds: [
+      {
+        title: `Soroban TTL Sentinel — ${payload.title}`,
+        description: `${payload.message}${
+          payload.contractId ? `\nContract: \`${payload.contractId}\`` : ""
+        }`,
+        color: payload.severity === "critical" ? 0xef4444 : 0xf97316,
+        timestamp: payload.timestamp,
+      },
+    ],
+  };
+}
+
 export class AlertDispatcher {
   private readonly cooldownMs: number;
   private readonly timeoutMs: number;
@@ -131,17 +169,10 @@ export class AlertDispatcher {
     }
   }
 
-  private async postPayload(
+  private async postJson(
     target: AlertTarget,
-    payload: AlertPayload
+    body: unknown
   ): Promise<AlertDeliveryResult> {
-    const body =
-      target.type === "slack"
-        ? formatSlackPayload(payload)
-        : target.type === "discord"
-          ? formatDiscordPayload(payload)
-          : payload;
-
     try {
       const res = await fetch(target.url, {
         method: "POST",
@@ -162,6 +193,56 @@ export class AlertDispatcher {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  private async postPayload(
+    target: AlertTarget,
+    payload: AlertPayload
+  ): Promise<AlertDeliveryResult> {
+    const body =
+      target.type === "slack"
+        ? formatSlackPayload(payload)
+        : target.type === "discord"
+          ? formatDiscordPayload(payload)
+          : payload;
+    return this.postJson(target, body);
+  }
+
+  public async dispatchOperationalAlert(
+    payload: OperationalAlertPayload,
+    targets: AlertTarget[],
+    nowMs: number = Date.now()
+  ): Promise<AlertDeliveryResult[]> {
+    if (targets.length === 0) {
+      return [];
+    }
+
+    const results: AlertDeliveryResult[] = [];
+    for (const target of targets) {
+      const dedupeKey = `op:${target.type}:${target.url}:${payload.network}:${payload.title}:${payload.contractId ?? ""}`;
+      const prev = this.lastSent.get(dedupeKey);
+      if (prev !== undefined && nowMs - prev < this.cooldownMs) {
+        results.push({
+          target,
+          sent: false,
+          skippedReason: "cooldown_active",
+        });
+        continue;
+      }
+
+      const body =
+        target.type === "slack"
+          ? formatOperationalSlackPayload(payload)
+          : target.type === "discord"
+            ? formatOperationalDiscordPayload(payload)
+            : payload;
+      const result = await this.postJson(target, body);
+      if (result.sent) {
+        this.lastSent.set(dedupeKey, nowMs);
+      }
+      results.push(result);
+    }
+    return results;
   }
 
   public async dispatch(
@@ -195,7 +276,15 @@ export class AlertDispatcher {
       for (const target of targets) {
         recoveryResults.push(await this.postPayload(target, recoveryPayload));
       }
-      this.activeAlerts.delete(contractKey);
+      if (recoveryResults.every((r) => r.sent)) {
+        this.activeAlerts.delete(contractKey);
+        const marker = `:${report.network}:${report.contractId}:`;
+        for (const key of Array.from(this.lastSent.keys())) {
+          if (key.includes(marker)) {
+            this.lastSent.delete(key);
+          }
+        }
+      }
       return recoveryResults;
     }
 
@@ -211,7 +300,7 @@ export class AlertDispatcher {
     const results: AlertDeliveryResult[] = [];
 
     for (const target of targets) {
-      const dedupeKey = `${target.type}:${target.url}:${report.contractId}:${report.overallStatus}`;
+      const dedupeKey = `${target.type}:${target.url}:${report.network}:${report.contractId}:${report.overallStatus}`;
       const prev = this.lastSent.get(dedupeKey);
       if (prev !== undefined && nowMs - prev < this.cooldownMs) {
         results.push({

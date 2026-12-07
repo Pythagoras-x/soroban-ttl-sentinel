@@ -114,4 +114,63 @@ describe("alerter", () => {
     const noop = await restored.dispatch(healthyReport, targets, 4_000);
     expect(noop).toEqual([]);
   });
+
+  it("retains activeAlerts on failed recovery and clears cooldown on successful recovery", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("ok", { status: 200 })) // initial alert
+      .mockResolvedValueOnce(new Response("err", { status: 500 })) // failed recovery
+      .mockResolvedValueOnce(new Response("ok", { status: 200 })) // succeeded recovery
+      .mockResolvedValueOnce(new Response("ok", { status: 200 })); // re-alert within cooldown
+
+    const dispatcher = new AlertDispatcher(60_000);
+    const targets = [{ type: "webhook" as const, url: "https://hooks.test/1" }];
+
+    await dispatcher.dispatch(MOCK_REPORT, targets, 1_000);
+
+    const healthyReport: ContractInspectionReport = {
+      ...MOCK_REPORT,
+      overallStatus: "healthy",
+      entries: MOCK_REPORT.entries.map((e) => ({ ...e, status: "healthy" })),
+    };
+
+    // Failed recovery keeps activeAlerts so next cycle retries recovery
+    const failedRec = await dispatcher.dispatch(healthyReport, targets, 2_000);
+    expect(failedRec[0].sent).toBe(false);
+    expect(dispatcher.exportState().activeAlerts).toHaveLength(1);
+
+    // Successful recovery clears activeAlerts AND cooldown
+    const okRec = await dispatcher.dispatch(healthyReport, targets, 3_000);
+    expect(okRec[0].sent).toBe(true);
+    expect(dispatcher.exportState().activeAlerts).toHaveLength(0);
+
+    // Re-entering critical within 60s window still fires immediately
+    const reAlert = await dispatcher.dispatch(MOCK_REPORT, targets, 4_000);
+    expect(reAlert[0].sent).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("dispatches operational alerts with cooldown deduplication", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("ok", { status: 200 }));
+
+    const dispatcher = new AlertDispatcher(60_000);
+    const targets = [{ type: "slack" as const, url: "https://hooks.slack.com/1" }];
+    const opPayload = {
+      severity: "critical" as const,
+      title: "Keeper Low Balance",
+      message: "Balance is 1.2 XLM",
+      network: "testnet" as const,
+      timestamp: "2026-12-07T00:00:00.000Z",
+    };
+
+    const first = await dispatcher.dispatchOperationalAlert(opPayload, targets, 1_000);
+    expect(first[0].sent).toBe(true);
+
+    const second = await dispatcher.dispatchOperationalAlert(opPayload, targets, 10_000);
+    expect(second[0].sent).toBe(false);
+    expect(second[0].skippedReason).toBe("cooldown_active");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
