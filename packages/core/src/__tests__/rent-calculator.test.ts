@@ -126,4 +126,52 @@ describe("rent-calculator", () => {
     const fallback = await fetchNetworkRentParams(failingServer);
     expect(fallback).toEqual(DEFAULT_RENT_PARAMS);
   });
+
+  it("interpolates writeFeePerKbStroops below and above sorobanStateTargetSizeBytes", async () => {
+    const makeMockServer = (windowBytes: string[]) =>
+      ({
+        getLedgerEntries: vi.fn().mockResolvedValueOnce({
+          entries: [
+            {
+              val: xdr.LedgerEntryData.configSetting(
+                xdr.ConfigSettingEntry.configSettingContractLedgerCostV0(
+                  new xdr.ConfigSettingContractLedgerCostV0({
+                    ledgerMaxDiskReadEntries: 1,
+                    ledgerMaxDiskReadBytes: 1,
+                    ledgerMaxWriteLedgerEntries: 1,
+                    ledgerMaxWriteBytes: 1,
+                    txMaxDiskReadEntries: 1,
+                    txMaxDiskReadBytes: 1,
+                    txMaxWriteLedgerEntries: 1,
+                    txMaxWriteBytes: 1,
+                    feeDiskReadLedgerEntry: xdr.Int64.fromString("1"),
+                    feeWriteLedgerEntry: xdr.Int64.fromString("1"),
+                    feeDiskRead1Kb: xdr.Int64.fromString("1"),
+                    sorobanStateTargetSizeBytes: xdr.Int64.fromString("1000"),
+                    rentFee1KbSorobanStateSizeLow: xdr.Int64.fromString("1000"),
+                    rentFee1KbSorobanStateSizeHigh: xdr.Int64.fromString("3000"),
+                    sorobanStateRentFeeGrowthFactor: 2,
+                  })
+                )
+              ),
+            },
+            {
+              val: xdr.LedgerEntryData.configSetting(
+                xdr.ConfigSettingEntry.configSettingLiveSorobanStateSizeWindow(
+                  windowBytes.map((b) => xdr.Uint64.fromString(b))
+                )
+              ),
+            },
+          ],
+        }),
+      }) as unknown as rpc.Server;
+
+    // Below target: avg 500 / 1000 => 1000 + (3000 - 1000) * 0.5 = 2000
+    const below = await fetchNetworkRentParams(makeMockServer(["400", "600"]));
+    expect(below.writeFeePerKbStroops).toBe(2000);
+
+    // Above target: avg 1500 / 1000 => 3000 + (3000 - 1000) * 2 * 0.5 = 5000
+    const above = await fetchNetworkRentParams(makeMockServer(["1500"]));
+    expect(above.writeFeePerKbStroops).toBe(5000);
+  });
 });

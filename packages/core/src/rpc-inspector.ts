@@ -1,4 +1,5 @@
-import { Address, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { createRpcServer, withRpcRetry } from "./rpc-utils.js";
 import type {
   ContractInspectionReport,
   EntryKind,
@@ -328,7 +329,30 @@ function buildEntryReport(params: {
       params.thresholds.criticalLedgers
     ),
     foundOnLedger: params.foundOnLedger,
+    restorable:
+      params.kind !== "temporary" &&
+      (remainingLedgers === null || remainingLedgers <= 0),
   };
+}
+
+/**
+ * Query an account's native XLM balance in stroops via Soroban RPC getLedgerEntries.
+ * Returns null if the account does not exist on the ledger.
+ */
+export async function getAccountBalanceStroops(
+  server: rpc.Server,
+  publicKey: string
+): Promise<bigint | null> {
+  const kp = Keypair.fromPublicKey(publicKey);
+  const accountKey = xdr.LedgerKey.account(
+    new xdr.LedgerKeyAccount({ accountId: kp.xdrPublicKey() })
+  );
+  const res = await withRpcRetry(() => server.getLedgerEntries(accountKey));
+  const entry = (res.entries ?? [])[0];
+  if (!entry || entry.val.type !== "account") {
+    return null;
+  }
+  return BigInt(entry.val.account.balance.toString());
 }
 
 export class SorobanTtlInspector {
@@ -339,7 +363,7 @@ export class SorobanTtlInspector {
   constructor(network: NetworkPreset = "testnet", rpcUrl?: string) {
     this.network = network;
     this.rpcUrl = rpcUrl ?? DEFAULT_RPC_URLS[network];
-    this.server = new rpc.Server(this.rpcUrl);
+    this.server = createRpcServer(this.rpcUrl);
   }
 
   public async inspectContract(
@@ -348,7 +372,7 @@ export class SorobanTtlInspector {
     thresholds: TtlThresholds = DEFAULT_THRESHOLDS,
     options?: InspectContractOptions
   ): Promise<ContractInspectionReport> {
-    const latest = await this.server.getLatestLedger();
+    const latest = await withRpcRetry(() => this.server.getLatestLedger());
     const currentLedger = latest.sequence;
 
     const instanceKey = buildInstanceLedgerKey(contractId);
@@ -360,7 +384,7 @@ export class SorobanTtlInspector {
     const entryMap = new Map<string, rpc.Api.LedgerEntryResult>();
     for (let i = 0; i < allPrimaryKeys.length; i += MAX_GET_LEDGER_ENTRIES_BATCH) {
       const chunk = allPrimaryKeys.slice(i, i + MAX_GET_LEDGER_ENTRIES_BATCH);
-      const res = await this.server.getLedgerEntries(...chunk);
+      const res = await withRpcRetry(() => this.server.getLedgerEntries(...chunk));
       for (const item of res.entries ?? []) {
         entryMap.set(item.key.toXDR("base64"), item);
       }
@@ -417,7 +441,7 @@ export class SorobanTtlInspector {
     // 2. Contract WASM Code entry
     if (wasmHash) {
       const wasmKey = buildWasmLedgerKey(wasmHash);
-      const wasmRes = await this.server.getLedgerEntries(wasmKey);
+      const wasmRes = await withRpcRetry(() => this.server.getLedgerEntries(wasmKey));
       const wasmItem = (wasmRes.entries ?? [])[0];
       reports.push(
         buildEntryReport({

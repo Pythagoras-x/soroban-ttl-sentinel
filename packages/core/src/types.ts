@@ -41,6 +41,7 @@ export interface EntryTtlReport {
   sizeBytes: number;
   status: HealthStatus;
   foundOnLedger?: boolean;
+  restorable?: boolean;
 }
 
 export interface ContractInspectionReport {
@@ -99,6 +100,15 @@ export interface AlertPayload {
   resolved?: boolean;
 }
 
+export interface OperationalAlertPayload {
+  severity: "warning" | "critical";
+  title: string;
+  message: string;
+  network: NetworkPreset;
+  contractId?: string;
+  timestamp: string;
+}
+
 export interface AlertDeliveryResult {
   target: AlertTarget;
   sent: boolean;
@@ -119,6 +129,7 @@ export interface KeeperResult {
   unsignedXdrs?: string[];
   batchCount?: number;
   ledger?: number;
+  skippedKeys?: string[];
   error?: string;
   status: "simulated" | "submitted" | "confirmed" | "failed" | "timeout" | "noop";
 }
@@ -135,11 +146,13 @@ export interface MonitoredContractConfig {
 
 export interface SentinelConfig {
   network: NetworkPreset;
+  networkPassphrase?: string;
   rpcUrl?: string;
   warningLedgers: number;
   criticalLedgers: number;
   cooldownMs?: number;
   stateFile?: string;
+  metricsPort?: number;
   alertTargets: AlertTarget[];
   keeper?: {
     enabled: boolean;
@@ -147,6 +160,7 @@ export interface SentinelConfig {
     secretEnvVar?: string;
     extendToLedgers: number;
     maxFeeStroops?: number;
+    minBalanceXlm?: number;
   };
   contracts: MonitoredContractConfig[];
 }

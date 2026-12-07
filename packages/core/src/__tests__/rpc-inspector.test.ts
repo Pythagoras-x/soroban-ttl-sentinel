@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { xdr } from "@stellar/stellar-sdk";
+import { Keypair, xdr } from "@stellar/stellar-sdk";
+import { createRpcServer, withRpcRetry } from "../rpc-utils.js";
 import {
   DEFAULT_THRESHOLDS,
   SorobanTtlInspector,
@@ -7,6 +8,7 @@ import {
   buildStorageLedgerKey,
   buildWasmLedgerKey,
   classifyTtlStatus,
+  getAccountBalanceStroops,
   parseStorageKeySpecs,
 } from "../rpc-inspector.js";
 
@@ -162,5 +164,64 @@ describe("rpc-inspector XDR builders & status classification", () => {
     expect(classifyTtlStatus(DEFAULT_THRESHOLDS.warningLedgers + 1)).toBe(
       "healthy"
     );
+  });
+
+  it("allows http:// RPC URLs via createRpcServer and retries transient errors", async () => {
+    const srv = createRpcServer("http://localhost:8000/soroban/rpc");
+    expect(srv.serverURL.toString()).toContain("http://localhost:8000");
+
+    let calls = 0;
+    const result = await withRpcRetry(
+      async () => {
+        calls++;
+        if (calls < 3) {
+          throw new Error("HTTP 503 Service Unavailable");
+        }
+        return "ok";
+      },
+      { maxAttempts: 3, baseDelayMs: 1 }
+    );
+    expect(result).toBe("ok");
+    expect(calls).toBe(3);
+
+    await expect(
+      withRpcRetry(
+        async () => {
+          throw new Error("Invalid contractId");
+        },
+        { maxAttempts: 3, baseDelayMs: 1 }
+      )
+    ).rejects.toThrow("Invalid contractId");
+  });
+
+  it("queries account XLM balance in stroops and returns null when missing", async () => {
+    const kp = Keypair.random();
+    const srv = createRpcServer("https://soroban-testnet.stellar.org");
+    vi.spyOn(srv, "getLedgerEntries")
+      .mockResolvedValueOnce({
+        entries: [
+          {
+            val: xdr.LedgerEntryData.account(
+              new xdr.AccountEntry({
+                accountId: kp.xdrPublicKey(),
+                balance: xdr.Int64.fromString("250000000"),
+                seqNum: xdr.Int64.fromString("1"),
+                numSubEntries: 0,
+                inflationDest: null,
+                flags: 0,
+                homeDomain: "",
+                thresholds: new Uint8Array(4),
+                signers: [],
+                ext: xdr.AccountEntryExt.v0(),
+              })
+            ),
+          },
+        ],
+      } as never)
+      .mockResolvedValueOnce({ entries: [] } as never);
+
+    expect(await getAccountBalanceStroops(srv, kp.publicKey())).toBe(250_000_000n);
+    expect(await getAccountBalanceStroops(srv, kp.publicKey())).toBeNull();
+    vi.restoreAllMocks();
   });
 });

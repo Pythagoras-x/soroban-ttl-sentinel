@@ -1,5 +1,6 @@
 import { rpc, xdr } from "@stellar/stellar-sdk";
 import { LEDGERS_PER_DAY } from "./rpc-inspector.js";
+import { withRpcRetry } from "./rpc-utils.js";
 import type {
   ContractInspectionReport,
   ContractRentForecast,
@@ -44,8 +45,22 @@ export async function fetchNetworkRentParams(
         configSettingId: xdr.ConfigSettingId.configSettingContractLedgerCostV0,
       })
     );
+    const stateWindowKey = xdr.LedgerKey.configSetting(
+      new xdr.LedgerKeyConfigSetting({
+        configSettingId: xdr.ConfigSettingId.configSettingLiveSorobanStateSizeWindow,
+      })
+    );
 
-    const res = await server.getLedgerEntries(archivalKey, ledgerCostKey);
+    const res = await withRpcRetry(() =>
+      server.getLedgerEntries(archivalKey, ledgerCostKey, stateWindowKey)
+    );
+
+    let feeLow: number | null = null;
+    let feeHigh: number | null = null;
+    let targetSizeBytes: number | null = null;
+    let growthFactor: number | null = null;
+    let avgLiveStateSize: number | null = null;
+
     for (const item of res.entries ?? []) {
       const val = item.val;
       if (val.type !== "configSetting") continue;
@@ -64,12 +79,61 @@ export async function fetchNetworkRentParams(
           params.temporaryRateDenominator = tempDenom;
         }
       } else if (cs.type === "configSettingContractLedgerCostV0") {
-        const fee1Kb = Number(
-          cs.contractLedgerCost.rentFee1KbSorobanStateSizeLow.toString()
-        );
-        if (Number.isFinite(fee1Kb) && fee1Kb > 0) {
-          params.writeFeePerKbStroops = fee1Kb;
+        const cost = cs.contractLedgerCost;
+        const low = Number(cost.rentFee1KbSorobanStateSizeLow.toString());
+        const high = Number(cost.rentFee1KbSorobanStateSizeHigh.toString());
+        const target = Number(cost.sorobanStateTargetSizeBytes.toString());
+        const factor = Number(cost.sorobanStateRentFeeGrowthFactor);
+
+        if (Number.isFinite(low) && low > 0) {
+          feeLow = low;
+          params.writeFeePerKbStroops = low;
         }
+        if (Number.isFinite(high) && high > 0) {
+          feeHigh = high;
+        }
+        if (Number.isFinite(target) && target > 0) {
+          targetSizeBytes = target;
+        }
+        if (Number.isFinite(factor) && factor >= 0) {
+          growthFactor = factor;
+        }
+      } else if (cs.type === "configSettingLiveSorobanStateSizeWindow") {
+        const samples = cs.liveSorobanStateSizeWindow ?? [];
+        if (samples.length > 0) {
+          let sum = 0;
+          for (const sample of samples) {
+            sum += Number(sample.toString());
+          }
+          const avg = sum / samples.length;
+          if (Number.isFinite(avg) && avg > 0) {
+            avgLiveStateSize = avg;
+          }
+        }
+      }
+    }
+
+    if (
+      feeLow !== null &&
+      feeHigh !== null &&
+      targetSizeBytes !== null &&
+      targetSizeBytes > 0 &&
+      avgLiveStateSize !== null
+    ) {
+      let interpolated: number;
+      if (avgLiveStateSize <= targetSizeBytes) {
+        interpolated =
+          feeLow + (feeHigh - feeLow) * (avgLiveStateSize / targetSizeBytes);
+      } else {
+        const factor = growthFactor ?? 1;
+        interpolated =
+          feeHigh +
+          (feeHigh - feeLow) *
+            factor *
+            ((avgLiveStateSize - targetSizeBytes) / targetSizeBytes);
+      }
+      if (Number.isFinite(interpolated) && interpolated > 0) {
+        params.writeFeePerKbStroops = Math.round(interpolated);
       }
     }
   } catch {
