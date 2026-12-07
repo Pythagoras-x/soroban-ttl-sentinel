@@ -488,4 +488,129 @@ export class SorobanTtlInspector {
       inspectedAt: new Date().toISOString(),
     };
   }
+
+  /**
+   * Scan recent RPC transactions to discover active persistent/temporary storage keys
+   * touched by a contract (excluding the Contract Instance key).
+   */
+  public async discoverStorageKeys(
+    contractId: string,
+    options?: { startLedger?: number; limit?: number }
+  ): Promise<StorageKeySpec[]> {
+    const startLedger =
+      options?.startLedger ??
+      Math.max(
+        1,
+        (await withRpcRetry(() => this.server.getLatestLedger())).sequence - 1000
+      );
+    const limit = Math.max(1, Math.min(200, options?.limit ?? 100));
+
+    const res = await withRpcRetry(() =>
+      this.server.getTransactions({
+        startLedger,
+        pagination: { limit },
+      })
+    );
+
+    const discovered = new Map<string, StorageKeySpec>();
+    for (const tx of res.transactions ?? []) {
+      const rawMeta = (tx as { resultMetaXdr?: unknown }).resultMetaXdr;
+      if (!rawMeta) continue;
+
+      let meta: xdr.TransactionMeta;
+      try {
+        meta =
+          typeof rawMeta === "string"
+            ? xdr.TransactionMeta.fromXDR(rawMeta, "base64")
+            : (rawMeta as xdr.TransactionMeta);
+      } catch {
+        continue;
+      }
+
+      const changeSets: xdr.LedgerEntryChange[][] = [];
+      try {
+        if (meta.type === "v3" && meta.v3) {
+          changeSets.push(meta.v3.txChangesBefore ?? []);
+          for (const op of meta.v3.operations ?? []) {
+            changeSets.push(op.changes ?? []);
+          }
+          changeSets.push(meta.v3.txChangesAfter ?? []);
+        } else if (meta.type === "v4" && meta.v4) {
+          changeSets.push(meta.v4.txChangesBefore ?? []);
+          for (const op of meta.v4.operations ?? []) {
+            changeSets.push(op.changes ?? []);
+          }
+          changeSets.push(meta.v4.txChangesAfter ?? []);
+        } else if (meta.type === "v2" && meta.v2) {
+          changeSets.push(meta.v2.txChangesBefore ?? []);
+          for (const op of meta.v2.operations ?? []) {
+            changeSets.push(op.changes ?? []);
+          }
+          changeSets.push(meta.v2.txChangesAfter ?? []);
+        } else if (meta.type === "v1" && meta.v1) {
+          changeSets.push(meta.v1.txChanges ?? []);
+          for (const op of meta.v1.operations ?? []) {
+            changeSets.push(op.changes ?? []);
+          }
+        } else if (meta.type === "operations" && meta.operations) {
+          for (const op of meta.operations) {
+            changeSets.push(op.changes ?? []);
+          }
+        }
+      } catch {
+        continue;
+      }
+
+      for (const changes of changeSets) {
+        for (const change of changes) {
+          try {
+            let contractDataKey:
+              | {
+                  contract: xdr.ScAddress;
+                  key: xdr.ScVal;
+                  durability: xdr.ContractDataDurability;
+                }
+              | undefined;
+
+            if (change.type === "ledgerEntryCreated" && change.created?.data?.type === "contractData") {
+              contractDataKey = change.created.data.contractData;
+            } else if (change.type === "ledgerEntryUpdated" && change.updated?.data?.type === "contractData") {
+              contractDataKey = change.updated.data.contractData;
+            } else if (change.type === "ledgerEntryState" && change.state?.data?.type === "contractData") {
+              contractDataKey = change.state.data.contractData;
+            } else if (change.type === "ledgerEntryRestored" && change.restored?.data?.type === "contractData") {
+              contractDataKey = change.restored.data.contractData;
+            } else if (change.type === "ledgerEntryRemoved" && change.removed?.type === "contractData") {
+              contractDataKey = change.removed.contractData;
+            }
+
+            if (!contractDataKey) continue;
+            if (contractDataKey.key.type === "scvLedgerKeyContractInstance") continue;
+
+            const addr = Address.fromScAddress(contractDataKey.contract).toString();
+            if (addr !== contractId) continue;
+
+            const durability: StorageKeySpec["durability"] =
+              contractDataKey.durability === xdr.ContractDataDurability.temporary
+                ? "temporary"
+                : "persistent";
+            const keyXdr = contractDataKey.key.toXDR("base64");
+            const dedupeId = `${durability}:${keyXdr}`;
+            if (!discovered.has(dedupeId)) {
+              discovered.set(dedupeId, {
+                label: `Discovered (${durability})`,
+                durability,
+                type: "xdr",
+                value: keyXdr,
+              });
+            }
+          } catch {
+            // Skip malformed entry changes
+          }
+        }
+      }
+    }
+
+    return Array.from(discovered.values());
+  }
 }

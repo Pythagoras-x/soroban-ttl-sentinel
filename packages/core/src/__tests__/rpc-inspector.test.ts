@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Keypair, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, xdr } from "@stellar/stellar-sdk";
 import { createRpcServer, withRpcRetry } from "../rpc-utils.js";
 import {
   DEFAULT_THRESHOLDS,
@@ -222,6 +222,74 @@ describe("rpc-inspector XDR builders & status classification", () => {
 
     expect(await getAccountBalanceStroops(srv, kp.publicKey())).toBe(250_000_000n);
     expect(await getAccountBalanceStroops(srv, kp.publicKey())).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it("discovers and deduplicates persistent/temporary storage keys from recent transactions", async () => {
+    const inspector = new SorobanTtlInspector("testnet");
+    const contractAddr = Address.fromString(SAMPLE_CONTRACT).toScAddress();
+
+    const makeEntry = (key: xdr.ScVal, durability: xdr.ContractDataDurability) =>
+      new xdr.LedgerEntry({
+        lastModifiedLedgerSeq: 1,
+        data: xdr.LedgerEntryData.contractData(
+          new xdr.ContractDataEntry({
+            ext: xdr.ExtensionPoint.v0(),
+            contract: contractAddr,
+            key,
+            durability,
+            val: xdr.ScVal.scvU32(1),
+          })
+        ),
+        ext: xdr.LedgerEntryExt.v0(),
+      });
+
+    const instanceEntry = makeEntry(
+      xdr.ScVal.scvLedgerKeyContractInstance(),
+      xdr.ContractDataDurability.persistent
+    );
+    const configEntry = makeEntry(
+      xdr.ScVal.scvSymbol("Config"),
+      xdr.ContractDataDurability.persistent
+    );
+    const nonceEntry = makeEntry(
+      xdr.ScVal.scvSymbol("Nonce"),
+      xdr.ContractDataDurability.temporary
+    );
+
+    const meta = xdr.TransactionMeta.v3(
+      new xdr.TransactionMetaV3({
+        ext: xdr.ExtensionPoint.v0(),
+        txChangesBefore: [],
+        operations: [
+          new xdr.OperationMeta({
+            changes: [
+              xdr.LedgerEntryChange.ledgerEntryCreated(instanceEntry),
+              xdr.LedgerEntryChange.ledgerEntryCreated(configEntry),
+              xdr.LedgerEntryChange.ledgerEntryUpdated(configEntry),
+              xdr.LedgerEntryChange.ledgerEntryCreated(nonceEntry),
+            ],
+          }),
+        ],
+        txChangesAfter: [],
+        sorobanMeta: null,
+      })
+    );
+
+    vi.spyOn(inspector.server, "getLatestLedger").mockResolvedValue({
+      sequence: 2000,
+    } as never);
+    vi.spyOn(inspector.server, "getTransactions").mockResolvedValue({
+      transactions: [{ resultMetaXdr: meta }],
+    } as never);
+
+    const keys = await inspector.discoverStorageKeys(SAMPLE_CONTRACT);
+    expect(keys).toHaveLength(2);
+    expect(keys[0].durability).toBe("persistent");
+    expect(keys[0].type).toBe("xdr");
+    expect(keys[0].value).toBe(xdr.ScVal.scvSymbol("Config").toXDR("base64"));
+    expect(keys[1].durability).toBe("temporary");
+    expect(keys[1].value).toBe(xdr.ScVal.scvSymbol("Nonce").toXDR("base64"));
     vi.restoreAllMocks();
   });
 });
