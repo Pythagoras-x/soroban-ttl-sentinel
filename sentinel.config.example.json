@@ -14,7 +14,8 @@
     "sourcePublicKey": "G...",
     "secretEnvVar": "SOROBAN_KEEPER_SECRET",
     "extendToLedgers": 518400,
-    "maxFeeStroops": 10000000
+    "maxFeeStroops": 10000000,
+    "minBalanceXlm": 5
   },
   "contracts": [
     {

@@ -86,28 +86,32 @@ Source: [`packages/cli/src/`](packages/cli/src)
 |---|---|
 | `inspect <contractId>` | Queries live TTL of Contract Instance, WASM Bytecode, and optional storage keys |
 | `forecast <contractId>` | Inspects contract entries and projects XLM state-rent costs over custom day horizons |
+| `discover <contractId>` | Scans recent RPC transactions to discover active `persistent` / `temporary` storage keys |
 | `extend <contractId>` | Builds, simulates (`--dry-run`), or signs & submits batched `ExtendFootprintTTL` transactions |
 | `restore <contractId>` | Builds, simulates (`--dry-run`), or signs & submits `RestoreFootprint` for archived persistent/instance/WASM entries |
-| `watch` | Runs a continuous (or `--once`) monitor loop with webhook alerts, state persistence, and optional auto-keeper |
-| `init` | Writes a starter `sentinel.config.json` in the current directory |
+| `watch` | Runs a continuous (or `--once`) monitor loop with webhook alerts, optional `/metrics` & `/healthz`, and auto-keeper |
+| `init` | Writes a starter `sentinel.config.json` in the current directory (`--force` to overwrite) |
 
 ### CLI Flags
 
 | Flag | Default | Description |
 |---|---|---|
 | `--network <testnet\|mainnet>` | `testnet` | Target Stellar network preset |
-| `--rpc <url>` | Network default | Custom Soroban RPC endpoint |
+| `--network-passphrase <str>` | Network default | Custom Stellar network passphrase (e.g. Futurenet or standalone) |
+| `--rpc <url>` | Network default | Custom Soroban RPC endpoint (`http://` supported for local nodes) |
 | `--keys <spec,...>` | `""` | Comma-separated custom storage keys: `<persistent\|temporary>:<symbol\|string\|u32\|u64\|i128\|bytes\|address\|vec\|xdr>:<value>` |
 | `--wasm-hash <hex>` | — | Known WASM hash fallback when the contract instance itself is archived |
 | `--horizons <days,...>` | `30,90,180,365` | Rent forecast horizons in days |
 | `--extend-to <ledgers>` | `518400` | Target TTL extension in ledgers (~30 days at 17,280 ledgers/day) |
 | `--max-fee <stroops>` | — | Maximum fee per batch transaction in stroops (aborts if simulated fee exceeds cap) |
 | `--source <G...>` | — | Source Stellar public key for `extend` / `restore` transaction |
-| `--secret <S...>` | — | Optional secret key to sign and submit (omit for `--dry-run` simulation) |
+| `--secret <S...>` | — | Optional secret key to sign and submit (falls back to `SOROBAN_KEEPER_SECRET`; omit with `--dry-run`) |
 | `--dry-run` | `false` | Simulate `ExtendFootprintTTL` / `RestoreFootprint` and return fee + unsigned XDR without submitting |
 | `--config <path>` | `sentinel.config.json` | Config file path for `watch` |
 | `--interval <seconds>` | `300` | Polling interval for `watch` |
+| `--metrics-port <port>` | — | Expose Prometheus `/metrics` and `/healthz` HTTP server during `watch` |
 | `--once` | `false` | Run a single `watch` cycle and exit |
+| `--force` | `false` | Overwrite existing `sentinel.config.json` on `init` |
 | `--json` | `false` | Emit machine-readable JSON |
 
 ### Live Testnet Example
@@ -183,7 +187,7 @@ Default `DEFAULT_RENT_PARAMS`:
 - `persistentRateDenominator`: `4,096` (used for `instance`, `wasm`, `persistent`)
 - `temporaryRateDenominator`: `65,536` (used for `temporary` — 16× cheaper than persistent)
 
-Use `fetchNetworkRentParams(server)` to query live on-chain `ConfigSetting` entries (`configSettingStateArchival` and `configSettingContractLedgerCostV0`) with automatic fallback to `DEFAULT_RENT_PARAMS`.
+Use `fetchNetworkRentParams(server)` to query live on-chain `ConfigSetting` entries (`configSettingStateArchival`, `configSettingContractLedgerCostV0`, and `configSettingLiveSorobanStateSizeWindow`) to interpolate the current state-rent rate with automatic fallback to `DEFAULT_RENT_PARAMS`.
 
 ```ts
 import { fetchNetworkRentParams, forecastContractRent } from "@soroban-sentinel/core";
@@ -246,7 +250,9 @@ See [`sentinel.config.example.json`](sentinel.config.example.json):
     "enabled": false,
     "sourcePublicKey": "G...",
     "secretEnvVar": "SOROBAN_KEEPER_SECRET",
-    "extendToLedgers": 518400
+    "extendToLedgers": 518400,
+    "maxFeeStroops": 10000000,
+    "minBalanceXlm": 5
   },
   "contracts": [
     {
@@ -289,16 +295,19 @@ soroban-ttl-sentinel/
 ├── packages/
 │   ├── core/
 │   │   ├── src/
-│   │   │   ├── rpc-inspector.ts     # SorobanTtlInspector, XDR LedgerKey builders, thresholds
-│   │   │   ├── rent-calculator.ts   # forecastEntryRent & forecastContractRent
+│   │   │   ├── rpc-utils.ts         # createRpcServer (allowHttp), withRpcRetry backoff
+│   │   │   ├── rpc-inspector.ts     # SorobanTtlInspector, key discovery, XDR builders
+│   │   │   ├── rent-calculator.ts   # forecastEntryRent & dynamic rent interpolation
 │   │   │   ├── keeper.ts            # SorobanTtlKeeper (extendEntries / restoreEntries)
 │   │   │   ├── alerter.ts           # AlertDispatcher (Slack, Discord, Webhook + cooldown)
 │   │   │   ├── types.ts
-│   │   │   └── __tests__/           # Vitest unit suites (16 tests)
+│   │   │   └── __tests__/           # Vitest unit suites (25 tests)
 │   │   └── package.json
 │   └── cli/
 │       ├── src/
-│       │   ├── index.ts             # inspect, forecast, extend, watch, init
+│       │   ├── index.ts             # inspect, forecast, discover, extend, restore, watch, init
+│       │   ├── cli-utils.ts         # strict flag & config validation
+│       │   ├── metrics.ts           # Prometheus /metrics & /healthz HTTP server
 │       │   └── format.ts            # ANSI table formatters
 │       └── package.json
 ├── apps/

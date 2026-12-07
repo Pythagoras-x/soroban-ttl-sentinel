@@ -19,15 +19,21 @@ FROM node:22-slim AS runner
 
 WORKDIR /app
 ENV NODE_ENV=production
+ENV SENTINEL_STATE_FILE=/app/data/sentinel-state.json
 
-COPY --from=builder /app/package.json /app/pnpm-workspace.yaml ./
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages/core/package.json ./packages/core/
-COPY --from=builder /app/packages/core/dist ./packages/core/dist
-COPY --from=builder /app/packages/core/node_modules ./packages/core/node_modules
-COPY --from=builder /app/packages/cli/package.json ./packages/cli/
-COPY --from=builder /app/packages/cli/dist ./packages/cli/dist
-COPY --from=builder /app/packages/cli/node_modules ./packages/cli/node_modules
+RUN mkdir -p /app/data && chown -R node:node /app/data
+
+COPY --from=builder --chown=node:node /app/package.json /app/pnpm-workspace.yaml ./
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/packages/core/package.json ./packages/core/
+COPY --from=builder --chown=node:node /app/packages/core/dist ./packages/core/dist
+COPY --from=builder --chown=node:node /app/packages/core/node_modules ./packages/core/node_modules
+COPY --from=builder --chown=node:node /app/packages/cli/package.json ./packages/cli/
+COPY --from=builder --chown=node:node /app/packages/cli/dist ./packages/cli/dist
+COPY --from=builder --chown=node:node /app/packages/cli/node_modules ./packages/cli/node_modules
+
+USER node
+VOLUME ["/app/data"]
 
 ENTRYPOINT ["node", "packages/cli/dist/index.js"]
 CMD ["watch", "--config", "/app/sentinel.config.json"]
