@@ -4,10 +4,13 @@ interface ContractSearchBarProps {
   contractId: string;
   customKeysRaw: string;
   customRpcUrl: string;
+  knownWasmHash: string;
+  keysParseError: string | null;
   loading: boolean;
   onContractIdChange: (val: string) => void;
   onCustomKeysChange: (val: string) => void;
   onCustomRpcUrlChange: (val: string) => void;
+  onKnownWasmHashChange: (val: string) => void;
   onInspect: () => void;
 }
 
@@ -15,10 +18,13 @@ export function ContractSearchBar({
   contractId,
   customKeysRaw,
   customRpcUrl,
+  knownWasmHash,
+  keysParseError,
   loading,
   onContractIdChange,
   onCustomKeysChange,
   onCustomRpcUrlChange,
+  onKnownWasmHashChange,
   onInspect,
 }: ContractSearchBarProps) {
   const handleSubmit = (e: React.FormEvent) => {
@@ -32,7 +38,7 @@ export function ContractSearchBar({
       className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
     >
       <div className="grid gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-3">
           <label className="block text-xs font-medium text-slate-300">
             Soroban Contract ID (C...)
           </label>
@@ -56,11 +62,30 @@ export function ContractSearchBar({
             value={customKeysRaw}
             onChange={(e) => onCustomKeysChange(e.target.value)}
             placeholder="persistent:symbol:Config, persistent:u64:1"
+            className={`mt-1.5 w-full rounded-xl border bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 focus:outline-none ${
+              keysParseError
+                ? "border-rose-500 focus:border-rose-400"
+                : "border-slate-700 focus:border-amber-500"
+            }`}
+          />
+          {keysParseError && (
+            <p className="mt-1 text-[11px] text-rose-300">{keysParseError}</p>
+          )}
+        </div>
+
+        <div className="lg:col-span-2">
+          <label className="block text-xs font-medium text-slate-300">
+            Known WASM Hash (optional)
+          </label>
+          <input
+            value={knownWasmHash}
+            onChange={(e) => onKnownWasmHashChange(e.target.value)}
+            placeholder="64-char hex fallback"
             className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
           />
         </div>
 
-        <div className="lg:col-span-3">
+        <div className="lg:col-span-2">
           <label className="block text-xs font-medium text-slate-300">
             Custom RPC URL (optional)
           </label>

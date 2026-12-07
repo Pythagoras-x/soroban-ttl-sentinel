@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import {
   DEFAULT_THRESHOLDS,
+  LEDGERS_PER_DAY,
   SorobanTtlInspector,
   fetchNetworkRentParams,
   forecastContractRent,
@@ -25,17 +26,28 @@ export default function App() {
   const [customRpcUrl, setCustomRpcUrl] = useState("");
   const [contractId, setContractId] = useState(DEFAULT_TESTNET_CONTRACT);
   const [customKeysRaw, setCustomKeysRaw] = useState("");
+  const [knownWasmHash, setKnownWasmHash] = useState("");
+  const [warningDays, setWarningDays] = useState(7);
+  const [criticalDays, setCriticalDays] = useState(2);
   const [autoRefreshSec, setAutoRefreshSec] = useState<0 | 30 | 60>(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<ContractInspectionReport | null>(null);
   const [forecast, setForecast] = useState<ContractRentForecast | null>(null);
 
-  const parsedKeys: StorageKeySpec[] = useMemo(() => {
+  const requestIdRef = useRef(0);
+
+  const { parsedKeys, keysParseError } = useMemo(() => {
     try {
-      return parseStorageKeySpecs(customKeysRaw);
-    } catch {
-      return [];
+      return {
+        parsedKeys: parseStorageKeySpecs(customKeysRaw) as StorageKeySpec[],
+        keysParseError: null as string | null,
+      };
+    } catch (err) {
+      return {
+        parsedKeys: [] as StorageKeySpec[],
+        keysParseError: err instanceof Error ? err.message : String(err),
+      };
     }
   }, [customKeysRaw]);
 
@@ -44,42 +56,84 @@ export default function App() {
       targetNet: NetworkPreset,
       targetId: string,
       keysText: string,
-      rpcOverride: string
+      rpcOverride: string,
+      wasmOverride: string,
+      warnDays: number,
+      critDays: number
     ) => {
       const trimmedId = targetId.trim();
       if (!trimmedId) return;
+
+      const reqId = ++requestIdRef.current;
       setLoading(true);
       setError(null);
       try {
         const keys = parseStorageKeySpecs(keysText);
         const rpc = rpcOverride.trim() || undefined;
+        const wasm = wasmOverride.trim() || undefined;
+        const thresholds =
+          Number.isFinite(warnDays) &&
+          Number.isFinite(critDays) &&
+          critDays > 0 &&
+          warnDays > critDays
+            ? {
+                warningLedgers: warnDays * LEDGERS_PER_DAY,
+                criticalLedgers: critDays * LEDGERS_PER_DAY,
+              }
+            : DEFAULT_THRESHOLDS;
+
         const inspector = new SorobanTtlInspector(targetNet, rpc);
         const [res, rentParams] = await Promise.all([
-          inspector.inspectContract(trimmedId, keys, DEFAULT_THRESHOLDS),
+          inspector.inspectContract(trimmedId, keys, thresholds, {
+            knownWasmHash: wasm,
+          }),
           fetchNetworkRentParams(inspector.server),
         ]);
+
+        if (reqId !== requestIdRef.current) return;
         setReport(res);
         setForecast(forecastContractRent(res, undefined, rentParams));
       } catch (err) {
+        if (reqId !== requestIdRef.current) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (reqId === requestIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     []
   );
 
   useEffect(() => {
-    runInspection("testnet", DEFAULT_TESTNET_CONTRACT, "", "");
+    runInspection("testnet", DEFAULT_TESTNET_CONTRACT, "", "", "", 7, 2);
   }, [runInspection]);
 
   useEffect(() => {
     if (autoRefreshSec === 0) return;
     const timer = setInterval(() => {
-      runInspection(network, contractId, customKeysRaw, customRpcUrl);
+      runInspection(
+        network,
+        contractId,
+        customKeysRaw,
+        customRpcUrl,
+        knownWasmHash,
+        warningDays,
+        criticalDays
+      );
     }, autoRefreshSec * 1000);
     return () => clearInterval(timer);
-  }, [autoRefreshSec, network, contractId, customKeysRaw, customRpcUrl, runInspection]);
+  }, [
+    autoRefreshSec,
+    network,
+    contractId,
+    customKeysRaw,
+    customRpcUrl,
+    knownWasmHash,
+    warningDays,
+    criticalDays,
+    runInspection,
+  ]);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -91,12 +145,22 @@ export default function App() {
         onNetworkChange={(nextNet) => {
           setNetwork(nextNet);
           if (nextNet === "mainnet" && contractId === DEFAULT_TESTNET_CONTRACT) {
+            requestIdRef.current++;
+            setLoading(false);
             setReport(null);
             setForecast(null);
             setError(null);
             return;
           }
-          runInspection(nextNet, contractId, customKeysRaw, customRpcUrl);
+          runInspection(
+            nextNet,
+            contractId,
+            customKeysRaw,
+            customRpcUrl,
+            knownWasmHash,
+            warningDays,
+            criticalDays
+          );
         }}
       />
 
@@ -105,12 +169,23 @@ export default function App() {
           contractId={contractId}
           customKeysRaw={customKeysRaw}
           customRpcUrl={customRpcUrl}
+          knownWasmHash={knownWasmHash}
+          keysParseError={keysParseError}
           loading={loading}
           onContractIdChange={setContractId}
           onCustomKeysChange={setCustomKeysRaw}
           onCustomRpcUrlChange={setCustomRpcUrl}
+          onKnownWasmHashChange={setKnownWasmHash}
           onInspect={() =>
-            runInspection(network, contractId, customKeysRaw, customRpcUrl)
+            runInspection(
+              network,
+              contractId,
+              customKeysRaw,
+              customRpcUrl,
+              knownWasmHash,
+              warningDays,
+              criticalDays
+            )
           }
         />
 
@@ -134,7 +209,12 @@ export default function App() {
           network={network}
           rpcUrl={customRpcUrl.trim() || undefined}
           storageKeys={parsedKeys}
-          wasmHash={report?.wasmHash}
+          keysParseError={keysParseError}
+          wasmHash={knownWasmHash.trim() || report?.wasmHash}
+          warningDays={warningDays}
+          criticalDays={criticalDays}
+          onWarningDaysChange={setWarningDays}
+          onCriticalDaysChange={setCriticalDays}
         />
       </main>
     </div>

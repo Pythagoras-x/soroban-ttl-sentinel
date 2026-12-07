@@ -39,7 +39,7 @@ export function TtlEntryTable({
   const [simulating, setSimulating] = useState(false);
   const [simError, setSimError] = useState<string | null>(null);
   const [simResult, setSimResult] = useState<KeeperResult | null>(null);
-  const [copiedXdr, setCopiedXdr] = useState(false);
+  const [copiedXdrIdx, setCopiedXdrIdx] = useState<number | null>(null);
 
   const keysPart = customKeysRaw?.trim() ? ` --keys "${customKeysRaw.trim()}"` : "";
   const rpcPart = rpcUrl ? ` --rpc ${rpcUrl}` : "";
@@ -256,29 +256,45 @@ export function TtlEntryTable({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-emerald-300">
                 Simulated {simResult.action.toUpperCase()} ({simResult.entryCount}{" "}
-                {simResult.entryCount === 1 ? "entry" : "entries"}) — Est. Fee:{" "}
+                {simResult.entryCount === 1 ? "entry" : "entries"}
+                {simResult.batchCount && simResult.batchCount > 1
+                  ? `, ${simResult.batchCount} batches`
+                  : ""}
+                ) — Est. Fee:{" "}
                 {simResult.estimatedFeeStroops
                   ? `${(Number(simResult.estimatedFeeStroops) / 10_000_000).toFixed(6)} XLM (${simResult.estimatedFeeStroops} stroops)`
                   : "0 stroops"}
               </span>
-              {simResult.unsignedXdr && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(simResult.unsignedXdr!);
-                      setCopiedXdr(true);
-                      setTimeout(() => setCopiedXdr(false), 2000);
-                    }}
-                    className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                  >
-                    {copiedXdr ? (
-                      <Check className="h-3 w-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    {copiedXdr ? "Copied XDR" : "Copy Unsigned XDR"}
-                  </button>
+              {(simResult.unsignedXdrs?.length || simResult.unsignedXdr) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    simResult.unsignedXdrs ??
+                    (simResult.unsignedXdr ? [simResult.unsignedXdr] : [])
+                  ).map((xdrStr, idx, arr) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(xdrStr);
+                        setCopiedXdrIdx(idx);
+                        setTimeout(() => setCopiedXdrIdx(null), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                    >
+                      {copiedXdrIdx === idx ? (
+                        <Check className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copiedXdrIdx === idx
+                        ? arr.length > 1
+                          ? `Copied Batch ${idx + 1}`
+                          : "Copied XDR"
+                        : arr.length > 1
+                          ? `Copy Batch ${idx + 1} XDR`
+                          : "Copy Unsigned XDR"}
+                    </button>
+                  ))}
                   <a
                     href="https://lab.stellar.org/xdr/view"
                     target="_blank"

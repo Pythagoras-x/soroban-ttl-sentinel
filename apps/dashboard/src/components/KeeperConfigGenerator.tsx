@@ -1,7 +1,17 @@
 import { useState } from "react";
-import { Check, Copy, Download, Shield } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  Plus,
+  Shield,
+  Trash2,
+} from "lucide-react";
 import {
   LEDGERS_PER_DAY,
+  isValidPublicKey,
+  type AlertTarget,
   type NetworkPreset,
   type SentinelConfig,
   type StorageKeySpec,
@@ -12,7 +22,12 @@ interface KeeperConfigGeneratorProps {
   network: NetworkPreset;
   rpcUrl?: string;
   storageKeys?: StorageKeySpec[];
+  keysParseError?: string | null;
   wasmHash?: string | null;
+  warningDays: number;
+  criticalDays: number;
+  onWarningDaysChange: (days: number) => void;
+  onCriticalDaysChange: (days: number) => void;
 }
 
 export function KeeperConfigGenerator({
@@ -20,16 +35,16 @@ export function KeeperConfigGenerator({
   network,
   rpcUrl,
   storageKeys = [],
+  keysParseError,
   wasmHash,
+  warningDays,
+  criticalDays,
+  onWarningDaysChange,
+  onCriticalDaysChange,
 }: KeeperConfigGeneratorProps) {
-  const [targetType, setTargetType] = useState<"slack" | "discord" | "webhook">(
-    "slack"
-  );
-  const [webhookUrl, setWebhookUrl] = useState(
-    "https://hooks.slack.com/services/T000/B000/XXXX"
-  );
-  const [warningDays, setWarningDays] = useState(7);
-  const [criticalDays, setCriticalDays] = useState(2);
+  const [alertTargets, setAlertTargets] = useState<AlertTarget[]>([
+    { type: "slack", url: "https://hooks.slack.com/services/T000/B000/XXXX" },
+  ]);
   const [autoExtend, setAutoExtend] = useState(true);
   const [autoRestore, setAutoRestore] = useState(false);
   const [sourcePublicKey, setSourcePublicKey] = useState("G...");
@@ -37,19 +52,39 @@ export function KeeperConfigGenerator({
   const [maxFeeStroops, setMaxFeeStroops] = useState(10_000_000);
   const [copied, setCopied] = useState(false);
 
+  const keeperEnabled = autoExtend || autoRestore;
+  const validationErrors: string[] = [];
+  if (
+    !Number.isFinite(warningDays) ||
+    !Number.isFinite(criticalDays) ||
+    criticalDays <= 0 ||
+    warningDays <= criticalDays
+  ) {
+    validationErrors.push("Warn (days) must be strictly greater than Crit (days) > 0.");
+  }
+  if (keeperEnabled && !isValidPublicKey(sourcePublicKey)) {
+    validationErrors.push(
+      "Keeper is enabled: enter a valid 56-character G... Ed25519 public key before running watch."
+    );
+  }
+  if (keysParseError) {
+    validationErrors.push(`Custom storage keys error: ${keysParseError}`);
+  }
+
   const config: SentinelConfig = {
     network,
     ...(rpcUrl ? { rpcUrl } : {}),
     warningLedgers: warningDays * LEDGERS_PER_DAY,
     criticalLedgers: criticalDays * LEDGERS_PER_DAY,
     cooldownMs: 3_600_000,
-    alertTargets: webhookUrl.trim() ? [{ type: targetType, url: webhookUrl.trim() }] : [],
+    alertTargets: alertTargets.filter((t) => t.url.trim().length > 0),
     keeper: {
-      enabled: autoExtend || autoRestore,
+      enabled: keeperEnabled,
       sourcePublicKey: sourcePublicKey.trim() || "G...",
       secretEnvVar: "SOROBAN_KEEPER_SECRET",
       extendToLedgers: extendDays * LEDGERS_PER_DAY,
       maxFeeStroops,
+      minBalanceXlm: 5,
     },
     contracts: [
       {
@@ -121,30 +156,27 @@ export function KeeperConfigGenerator({
         </div>
       </div>
 
+      {validationErrors.length > 0 && (
+        <div className="mt-4 space-y-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+          {validationErrors.map((msg) => (
+            <div key={msg} className="flex items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>{msg}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <div className="space-y-3">
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label className="block text-xs text-slate-400">Target</label>
-              <select
-                value={targetType}
-                onChange={(e) =>
-                  setTargetType(e.target.value as "slack" | "discord" | "webhook")
-                }
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
-              >
-                <option value="slack">Slack</option>
-                <option value="discord">Discord</option>
-                <option value="webhook">Webhook</option>
-              </select>
-            </div>
+          <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-xs text-slate-400">Warn (days)</label>
               <input
                 type="number"
                 min={1}
                 value={warningDays}
-                onChange={(e) => setWarningDays(Number(e.target.value))}
+                onChange={(e) => onWarningDaysChange(Number(e.target.value))}
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
               />
             </div>
@@ -154,19 +186,73 @@ export function KeeperConfigGenerator({
                 type="number"
                 min={1}
                 value={criticalDays}
-                onChange={(e) => setCriticalDays(Number(e.target.value))}
+                onChange={(e) => onCriticalDaysChange(Number(e.target.value))}
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-400">Webhook URL</label>
-            <input
-              value={webhookUrl}
-              onChange={(e) => setWebhookUrl(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200"
-            />
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs text-slate-400">Alert Targets</label>
+              <button
+                type="button"
+                onClick={() =>
+                  setAlertTargets((prev) => [
+                    ...prev,
+                    { type: "webhook", url: "" },
+                  ])
+                }
+                className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800"
+              >
+                <Plus className="h-3 w-3" /> Add Target
+              </button>
+            </div>
+            {alertTargets.map((target, idx) => (
+              <div key={idx} className="flex gap-2">
+                <select
+                  value={target.type}
+                  onChange={(e) => {
+                    const nextType = e.target.value as AlertTarget["type"];
+                    setAlertTargets((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, type: nextType } : item
+                      )
+                    );
+                  }}
+                  className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
+                >
+                  <option value="slack">Slack</option>
+                  <option value="discord">Discord</option>
+                  <option value="webhook">Webhook</option>
+                </select>
+                <input
+                  value={target.url}
+                  placeholder="https://..."
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    setAlertTargets((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, url: nextUrl } : item
+                      )
+                    );
+                  }}
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200"
+                />
+                {alertTargets.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label="Remove alert target"
+                    onClick={() =>
+                      setAlertTargets((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="rounded-lg border border-slate-700 px-2 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
 
           <div className="grid grid-cols-3 gap-2">
