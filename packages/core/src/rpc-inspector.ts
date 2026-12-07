@@ -1,4 +1,4 @@
-import { Address, Keypair, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, StrKey, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
 import { createRpcServer, withRpcRetry } from "./rpc-utils.js";
 import type {
   ContractInspectionReport,
@@ -41,6 +41,14 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+export function isValidContractId(contractId: string): boolean {
+  return StrKey.isValidContract(contractId.trim());
+}
+
+export function isValidPublicKey(publicKey: string): boolean {
+  return StrKey.isValidEd25519PublicKey(publicKey.trim());
 }
 
 export function buildInstanceLedgerKey(contractId: string): xdr.LedgerKey {

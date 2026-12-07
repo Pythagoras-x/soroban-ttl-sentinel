@@ -10,12 +10,20 @@ import {
   SorobanTtlKeeper,
   fetchNetworkRentParams,
   forecastContractRent,
+  getAccountBalanceStroops,
   parseStorageKeySpecs,
-  type NetworkPreset,
+  type ContractInspectionReport,
   type SentinelConfig,
 } from "@soroban-sentinel/core";
-import { parseFlags, validateConfig } from "./cli-utils.js";
+import {
+  parseFlags,
+  parseHorizonsFlag,
+  parseNetworkFlag,
+  parsePositiveIntFlag,
+  validateConfig,
+} from "./cli-utils.js";
 import { formatInspectionReport, formatRentForecast } from "./format.js";
+import { startMetricsServer, type MetricsServerHandle } from "./metrics.js";
 
 function printHelp(): void {
   console.log(`
@@ -24,26 +32,30 @@ soroban-sentinel — Soroban State-Archival TTL Monitor, Rent Forecaster & Keepe
 Commands:
   inspect <contractId>   Inspect live TTL of Instance, WASM, and storage keys
   forecast <contractId>  Estimate 30/90/180/365-day XLM state-rent costs
+  discover <contractId>  Discover active storage keys from recent RPC transactions
   extend <contractId>    Build/submit ExtendFootprintTTL transaction
   restore <contractId>   Build/submit RestoreFootprint transaction for archived entries
   watch                  Run sentinel monitor + webhook alerts + optional auto-keeper
   init                   Write a starter sentinel.config.json in the current directory
 
 Options:
-  --network <testnet|mainnet>   Stellar network (default: testnet)
-  --rpc <url>                   Custom Soroban RPC URL
-  --keys <spec,...>             Custom keys (e.g. persistent:symbol:Config)
-  --wasm-hash <hex>             Known WASM hash (fallback if instance is archived)
-  --horizons <30,90,180,365>    Forecast horizons in days
-  --extend-to <ledgers>         Target TTL extension in ledgers (default: 518400)
-  --max-fee <stroops>           Maximum fee per batch transaction in stroops
-  --source <G...>               Source public key for extend/restore transaction
-  --secret <S...>               Optional secret key to sign & submit
-  --dry-run                     Simulate without submitting
-  --config <path>               Config path for watch (default: sentinel.config.json)
-  --interval <seconds>          Poll interval for watch (default: 300)
-  --once                        Run a single watch cycle and exit
-  --json                        Output machine-readable JSON
+  --network <testnet|mainnet>     Stellar network (default: testnet)
+  --network-passphrase <phrase>   Custom Stellar network passphrase
+  --rpc <url>                     Custom Soroban RPC URL
+  --keys <spec,...>               Custom keys (e.g. persistent:symbol:Config)
+  --wasm-hash <hex>               Known WASM hash (fallback if instance is archived)
+  --horizons <30,90,180,365>      Forecast horizons in days
+  --extend-to <ledgers>           Target TTL extension in ledgers (default: 518400)
+  --max-fee <stroops>             Maximum fee per batch transaction in stroops
+  --source <G...>                 Source public key for extend/restore transaction
+  --secret <S...>                 Secret key (or set SOROBAN_KEEPER_SECRET env var)
+  --dry-run                       Simulate without submitting
+  --config <path>                 Config path for watch (default: sentinel.config.json)
+  --interval <seconds>            Poll interval for watch (default: 300)
+  --metrics-port <port>           Expose Prometheus /metrics and /healthz HTTP server
+  --once                          Run a single watch cycle and exit
+  --force                         Overwrite existing sentinel.config.json on init
+  --json                          Output machine-readable JSON
 `);
 }
 
@@ -55,9 +67,11 @@ async function run(): Promise<void> {
   }
 
   const { positional, flags } = parseFlags(rest);
-  const network = (
-    flags.network === "mainnet" ? "mainnet" : "testnet"
-  ) as NetworkPreset;
+  const network = parseNetworkFlag(flags.network);
+  const networkPassphrase =
+    typeof flags["network-passphrase"] === "string"
+      ? flags["network-passphrase"]
+      : undefined;
   const rpcUrl = typeof flags.rpc === "string" ? flags.rpc : undefined;
   const asJson = Boolean(flags.json);
 
@@ -89,10 +103,7 @@ async function run(): Promise<void> {
     const contractId = positional[0];
     if (!contractId) throw new Error("Missing <contractId>");
     const keys = parseStorageKeySpecs(keysFlag);
-    const horizons =
-      typeof flags.horizons === "string"
-        ? flags.horizons.split(",").map((n) => Number(n.trim()))
-        : [30, 90, 180, 365];
+    const horizons = parseHorizonsFlag(flags.horizons);
 
     const inspector = new SorobanTtlInspector(network, rpcUrl);
     const [report, rentParams] = await Promise.all([
@@ -118,50 +129,35 @@ async function run(): Promise<void> {
     return;
   }
 
-  if (command === "extend") {
+  if (command === "discover") {
     const contractId = positional[0];
     if (!contractId) throw new Error("Missing <contractId>");
-    const sourcePublicKey =
-      typeof flags.source === "string" ? flags.source : "";
-    if (!sourcePublicKey) {
-      throw new Error("Missing --source <G...> public key");
-    }
-    const extendToLedgers =
-      typeof flags["extend-to"] === "string"
-        ? Number(flags["extend-to"])
-        : 518_400;
-    const maxFeeStroops =
-      typeof flags["max-fee"] === "string"
-        ? Number(flags["max-fee"])
+    const limit = parsePositiveIntFlag("limit", flags.limit, 100);
+    const startLedger =
+      flags["start-ledger"] !== undefined
+        ? parsePositiveIntFlag("start-ledger", flags["start-ledger"], 1)
         : undefined;
-    const keys = parseStorageKeySpecs(keysFlag);
 
     const inspector = new SorobanTtlInspector(network, rpcUrl);
-    const report = await inspector.inspectContract(
-      contractId,
-      keys,
-      DEFAULT_THRESHOLDS,
-      { knownWasmHash }
-    );
-    const ledgerKeysXdr = report.entries
-      .filter((e) => e.status !== "archived")
-      .map((e) => e.ledgerKeyXdr);
-
-    const keeper = new SorobanTtlKeeper(network, rpcUrl);
-    const result = await keeper.extendEntries({
-      ledgerKeysXdr,
-      extendToLedgers,
-      sourcePublicKey,
-      secretKey: typeof flags.secret === "string" ? flags.secret : undefined,
-      dryRun: Boolean(flags["dry-run"]) || typeof flags.secret !== "string",
-      maxFeeStroops,
+    const keys = await inspector.discoverStorageKeys(contractId, {
+      startLedger,
+      limit,
     });
 
-    console.log(JSON.stringify(result, null, 2));
+    if (asJson) {
+      console.log(JSON.stringify(keys, null, 2));
+    } else if (keys.length === 0) {
+      console.log("No contract storage keys discovered in recent transactions.");
+    } else {
+      console.log(`Discovered ${keys.length} storage key(s):`);
+      for (const k of keys) {
+        console.log(`  ${k.durability}:${k.type}:${k.value}`);
+      }
+    }
     return;
   }
 
-  if (command === "restore") {
+  if (command === "extend" || command === "restore") {
     const contractId = positional[0];
     if (!contractId) throw new Error("Missing <contractId>");
     const sourcePublicKey =
@@ -170,10 +166,17 @@ async function run(): Promise<void> {
       throw new Error("Missing --source <G...> public key");
     }
     const maxFeeStroops =
-      typeof flags["max-fee"] === "string"
-        ? Number(flags["max-fee"])
+      flags["max-fee"] !== undefined
+        ? parsePositiveIntFlag("max-fee", flags["max-fee"], 1)
         : undefined;
     const keys = parseStorageKeySpecs(keysFlag);
+
+    const isDryRunFlag = Boolean(flags["dry-run"]);
+    const secretKey = isDryRunFlag
+      ? undefined
+      : typeof flags.secret === "string"
+        ? flags.secret
+        : process.env.SOROBAN_KEEPER_SECRET;
 
     const inspector = new SorobanTtlInspector(network, rpcUrl);
     const report = await inspector.inspectContract(
@@ -182,24 +185,52 @@ async function run(): Promise<void> {
       DEFAULT_THRESHOLDS,
       { knownWasmHash }
     );
-    const ledgerKeysXdr = report.entries
-      .filter((e) => e.status === "archived" && e.kind !== "temporary")
-      .map((e) => e.ledgerKeyXdr);
 
-    const keeper = new SorobanTtlKeeper(network, rpcUrl);
-    const result = await keeper.restoreEntries({
-      ledgerKeysXdr,
-      sourcePublicKey,
-      secretKey: typeof flags.secret === "string" ? flags.secret : undefined,
-      dryRun: Boolean(flags["dry-run"]) || typeof flags.secret !== "string",
-      maxFeeStroops,
+    const keeper = new SorobanTtlKeeper(network, rpcUrl, {
+      networkPassphrase,
     });
 
+    const result =
+      command === "extend"
+        ? await keeper.extendEntries({
+            ledgerKeysXdr: report.entries
+              .filter((e) => e.status !== "archived")
+              .map((e) => e.ledgerKeyXdr),
+            extendToLedgers: parsePositiveIntFlag(
+              "extend-to",
+              flags["extend-to"],
+              518_400
+            ),
+            sourcePublicKey,
+            secretKey,
+            dryRun: isDryRunFlag || !secretKey,
+            maxFeeStroops,
+          })
+        : await keeper.restoreEntries({
+            ledgerKeysXdr: report.entries
+              .filter((e) => e.status === "archived" && e.kind !== "temporary")
+              .map((e) => e.ledgerKeyXdr),
+            sourcePublicKey,
+            secretKey,
+            dryRun: isDryRunFlag || !secretKey,
+            maxFeeStroops,
+            skipInvalidKeys: true,
+          });
+
     console.log(JSON.stringify(result, null, 2));
+    if (result.status === "failed" || result.status === "timeout") {
+      process.exitCode = 1;
+    }
     return;
   }
 
   if (command === "init") {
+    const targetPath = "sentinel.config.json";
+    if (existsSync(targetPath) && !flags.force) {
+      throw new Error(
+        `${targetPath} already exists. Pass --force to overwrite.`
+      );
+    }
     const template: SentinelConfig = {
       network: "testnet",
       warningLedgers: DEFAULT_THRESHOLDS.warningLedgers,
@@ -213,6 +244,8 @@ async function run(): Promise<void> {
         sourcePublicKey: "G...",
         secretEnvVar: "SOROBAN_KEEPER_SECRET",
         extendToLedgers: 518_400,
+        maxFeeStroops: 10_000_000,
+        minBalanceXlm: 5,
       },
       contracts: [
         {
@@ -220,11 +253,12 @@ async function run(): Promise<void> {
           contractId: "CCBW65LH6QB6N5ORT2WSMQZ2XUU7ZFGUJTPRYIJLB77UBZCKABRMUCPI",
           storageKeys: [],
           autoExtend: false,
+          autoRestore: false,
         },
       ],
     };
-    writeFileSync("sentinel.config.json", `${JSON.stringify(template, null, 2)}\n`);
-    console.log("Wrote sentinel.config.json");
+    writeFileSync(targetPath, `${JSON.stringify(template, null, 2)}\n`);
+    console.log(`Wrote ${targetPath}`);
     return;
   }
 
@@ -232,11 +266,24 @@ async function run(): Promise<void> {
     const configPath =
       typeof flags.config === "string" ? flags.config : "sentinel.config.json";
     const config = validateConfig(JSON.parse(readFileSync(configPath, "utf8")));
+    const watchDryRun = Boolean(flags["dry-run"]);
+
+    const secretEnvName = config.keeper?.secretEnvVar ?? "SOROBAN_KEEPER_SECRET";
+    const keeperSecret = process.env[secretEnvName];
+    if (config.keeper?.enabled && !watchDryRun && !keeperSecret) {
+      throw new Error(
+        `keeper.enabled is true, but environment variable "${secretEnvName}" is not set. Set ${secretEnvName} or pass --dry-run.`
+      );
+    }
+
     const inspector = new SorobanTtlInspector(config.network, config.rpcUrl);
-    const keeper = new SorobanTtlKeeper(config.network, config.rpcUrl);
+    const keeper = new SorobanTtlKeeper(config.network, config.rpcUrl, {
+      networkPassphrase: config.networkPassphrase ?? networkPassphrase,
+    });
     const dispatcher = new AlertDispatcher(config.cooldownMs);
 
-    const stateFilePath = config.stateFile ?? ".sentinel-state.json";
+    const stateFilePath =
+      config.stateFile ?? process.env.SENTINEL_STATE_FILE ?? ".sentinel-state.json";
     if (existsSync(stateFilePath)) {
       try {
         const saved = JSON.parse(readFileSync(stateFilePath, "utf8"));
@@ -249,18 +296,71 @@ async function run(): Promise<void> {
       }
     }
 
-    let isRunning = false;
+    const metricsPort =
+      flags["metrics-port"] !== undefined
+        ? parsePositiveIntFlag("metrics-port", flags["metrics-port"], 9090)
+        : config.metricsPort;
+    let metricsServer: MetricsServerHandle | null = null;
+    if (metricsPort !== undefined) {
+      metricsServer = await startMetricsServer(metricsPort);
+      console.log(`Metrics & health server listening on :${metricsServer.port}`);
+    }
+
+    const keeperRuns: Record<string, number> = {};
+    const recordKeeperRun = (action: string, status: string) => {
+      const k = `${action}:${status}`;
+      keeperRuns[k] = (keeperRuns[k] ?? 0) + 1;
+    };
+
+    let activeCycle: Promise<void> | null = null;
 
     const runCycle = async () => {
-      if (isRunning) {
+      if (activeCycle) {
         console.warn("Previous watch cycle still running; skipping tick.");
         return;
       }
-      isRunning = true;
-      try {
+
+      const execute = async () => {
+        const reports: ContractInspectionReport[] = [];
+        let cycleSuccess = true;
+        let keeperBalanceXlm: number | null = null;
+
+        if (config.keeper?.enabled && config.keeper.sourcePublicKey) {
+          try {
+            const stroops = await getAccountBalanceStroops(
+              inspector.server,
+              config.keeper.sourcePublicKey
+            );
+            if (stroops !== null) {
+              keeperBalanceXlm = Number(stroops) / 10_000_000;
+              const minBal = config.keeper.minBalanceXlm ?? 5;
+              if (keeperBalanceXlm < minBal) {
+                console.warn(
+                  `Warning: keeper balance ${keeperBalanceXlm.toFixed(2)} XLM is below threshold ${minBal} XLM`
+                );
+                await dispatcher.dispatchOperationalAlert(
+                  {
+                    severity: "critical",
+                    title: "Keeper Low XLM Balance",
+                    message: `Keeper account ${config.keeper.sourcePublicKey} has ${keeperBalanceXlm.toFixed(2)} XLM (minimum: ${minBal} XLM).`,
+                    network: config.network,
+                    timestamp: new Date().toISOString(),
+                  },
+                  config.alertTargets
+                );
+              }
+            }
+          } catch (err) {
+            console.warn(
+              "Warning: failed to check keeper XLM balance:",
+              err instanceof Error ? err.message : String(err)
+            );
+          }
+        }
+
         for (const target of config.contracts) {
           try {
-            const report = await inspector.inspectContract(
+            let report = await inspector.inspectContract(
               target.contractId,
               target.storageKeys ?? [],
               {
@@ -271,6 +371,139 @@ async function run(): Promise<void> {
             );
             console.log(formatInspectionReport(report));
 
+            let keeperMutated = false;
+
+            if (config.keeper?.enabled && config.keeper.sourcePublicKey) {
+              if (target.autoRestore) {
+                const toRestore = report.entries
+                  .filter(
+                    (e) => e.status === "archived" && e.kind !== "temporary"
+                  )
+                  .map((e) => e.ledgerKeyXdr);
+                if (toRestore.length > 0) {
+                  try {
+                    const res = await keeper.restoreEntries({
+                      ledgerKeysXdr: toRestore,
+                      sourcePublicKey: config.keeper.sourcePublicKey,
+                      secretKey: watchDryRun ? undefined : keeperSecret,
+                      dryRun: watchDryRun,
+                      maxFeeStroops: config.keeper.maxFeeStroops,
+                      skipInvalidKeys: true,
+                    });
+                    recordKeeperRun("restore", res.status);
+                    console.log("Keeper (restore):", JSON.stringify(res));
+                    if (res.status === "confirmed") {
+                      keeperMutated = true;
+                    } else if (
+                      res.status === "failed" ||
+                      res.status === "timeout"
+                    ) {
+                      cycleSuccess = false;
+                      await dispatcher.dispatchOperationalAlert(
+                        {
+                          severity: "critical",
+                          title: "Keeper Restore Failed",
+                          message: res.error ?? `Restore ended with status ${res.status}`,
+                          network: config.network,
+                          contractId: target.contractId,
+                          timestamp: new Date().toISOString(),
+                        },
+                        config.alertTargets
+                      );
+                    }
+                  } catch (err) {
+                    cycleSuccess = false;
+                    recordKeeperRun("restore", "error");
+                    const msg = err instanceof Error ? err.message : String(err);
+                    console.error(`Keeper (restore) error for ${target.contractId}:`, msg);
+                    await dispatcher.dispatchOperationalAlert(
+                      {
+                        severity: "critical",
+                        title: "Keeper Restore Error",
+                        message: msg,
+                        network: config.network,
+                        contractId: target.contractId,
+                        timestamp: new Date().toISOString(),
+                      },
+                      config.alertTargets
+                    );
+                  }
+                }
+              }
+
+              if (target.autoExtend) {
+                const toExtend = report.entries
+                  .filter(
+                    (e) => e.status === "warning" || e.status === "critical"
+                  )
+                  .map((e) => e.ledgerKeyXdr);
+                if (toExtend.length > 0) {
+                  try {
+                    const res = await keeper.extendEntries({
+                      ledgerKeysXdr: toExtend,
+                      extendToLedgers:
+                        target.extendToLedgers ?? config.keeper.extendToLedgers,
+                      sourcePublicKey: config.keeper.sourcePublicKey,
+                      secretKey: watchDryRun ? undefined : keeperSecret,
+                      dryRun: watchDryRun,
+                      maxFeeStroops: config.keeper.maxFeeStroops,
+                    });
+                    recordKeeperRun("extend", res.status);
+                    console.log("Keeper (extend):", JSON.stringify(res));
+                    if (res.status === "confirmed") {
+                      keeperMutated = true;
+                    } else if (
+                      res.status === "failed" ||
+                      res.status === "timeout"
+                    ) {
+                      cycleSuccess = false;
+                      await dispatcher.dispatchOperationalAlert(
+                        {
+                          severity: "critical",
+                          title: "Keeper Extend Failed",
+                          message: res.error ?? `Extend ended with status ${res.status}`,
+                          network: config.network,
+                          contractId: target.contractId,
+                          timestamp: new Date().toISOString(),
+                        },
+                        config.alertTargets
+                      );
+                    }
+                  } catch (err) {
+                    cycleSuccess = false;
+                    recordKeeperRun("extend", "error");
+                    const msg = err instanceof Error ? err.message : String(err);
+                    console.error(`Keeper (extend) error for ${target.contractId}:`, msg);
+                    await dispatcher.dispatchOperationalAlert(
+                      {
+                        severity: "critical",
+                        title: "Keeper Extend Error",
+                        message: msg,
+                        network: config.network,
+                        contractId: target.contractId,
+                        timestamp: new Date().toISOString(),
+                      },
+                      config.alertTargets
+                    );
+                  }
+                }
+              }
+            }
+
+            if (keeperMutated) {
+              report = await inspector.inspectContract(
+                target.contractId,
+                target.storageKeys ?? [],
+                {
+                  warningLedgers: config.warningLedgers,
+                  criticalLedgers: config.criticalLedgers,
+                },
+                { knownWasmHash: target.wasmHash }
+              );
+            }
+
+            reports.push(report);
+
             if (config.alertTargets.length > 0) {
               const deliveries = await dispatcher.dispatch(
                 report,
@@ -280,57 +513,22 @@ async function run(): Promise<void> {
                 console.log("Alerts:", JSON.stringify(deliveries));
               }
             }
-
-            if (config.keeper?.enabled && config.keeper.sourcePublicKey) {
-              const secretKey = config.keeper.secretEnvVar
-                ? process.env[config.keeper.secretEnvVar]
-                : undefined;
-
-              if (target.autoExtend) {
-                const toExtend = report.entries
-                  .filter(
-                    (e) => e.status === "warning" || e.status === "critical"
-                  )
-                  .map((e) => e.ledgerKeyXdr);
-                if (toExtend.length > 0) {
-                  const res = await keeper.extendEntries({
-                    ledgerKeysXdr: toExtend,
-                    extendToLedgers:
-                      target.extendToLedgers ?? config.keeper.extendToLedgers,
-                    sourcePublicKey: config.keeper.sourcePublicKey,
-                    secretKey,
-                    dryRun: !secretKey,
-                    maxFeeStroops: config.keeper.maxFeeStroops,
-                  });
-                  console.log("Keeper (extend):", JSON.stringify(res));
-                }
-              }
-
-              if (target.autoRestore) {
-                const toRestore = report.entries
-                  .filter(
-                    (e) => e.status === "archived" && e.kind !== "temporary"
-                  )
-                  .map((e) => e.ledgerKeyXdr);
-                if (toRestore.length > 0) {
-                  const res = await keeper.restoreEntries({
-                    ledgerKeysXdr: toRestore,
-                    sourcePublicKey: config.keeper.sourcePublicKey,
-                    secretKey,
-                    dryRun: !secretKey,
-                    maxFeeStroops: config.keeper.maxFeeStroops,
-                  });
-                  console.log("Keeper (restore):", JSON.stringify(res));
-                }
-              }
-            }
           } catch (err) {
+            cycleSuccess = false;
             console.error(
               `Contract ${target.contractId} cycle error:`,
               err instanceof Error ? err.message : String(err)
             );
           }
         }
+
+        metricsServer?.update({
+          lastCycleTimestampMs: Date.now(),
+          lastCycleSuccess: cycleSuccess,
+          keeperBalanceXlm,
+          keeperRuns: { ...keeperRuns },
+          reports,
+        });
 
         try {
           writeFileSync(
@@ -343,27 +541,39 @@ async function run(): Promise<void> {
             err instanceof Error ? err.message : String(err)
           );
         }
-      } finally {
-        isRunning = false;
-      }
+      };
+
+      activeCycle = execute().finally(() => {
+        activeCycle = null;
+      });
+      await activeCycle;
     };
 
     await runCycle();
-    if (flags.once) return;
+    if (flags.once) {
+      await metricsServer?.close();
+      return;
+    }
 
-    const intervalSec =
-      typeof flags.interval === "string" ? Number(flags.interval) : 300;
+    const intervalSec = parsePositiveIntFlag("interval", flags.interval, 300);
     const timer = setInterval(() => {
       runCycle().catch((err) => console.error("Watch cycle error:", err));
     }, intervalSec * 1000);
 
-    const shutdown = (signal: string) => {
+    let shuttingDown = false;
+    const shutdown = async (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       console.log(`Received ${signal}; shutting down watch daemon.`);
       clearInterval(timer);
+      if (activeCycle) {
+        await activeCycle.catch(() => undefined);
+      }
+      await metricsServer?.close();
       process.exit(0);
     };
-    process.on("SIGINT", () => shutdown("SIGINT"));
-    process.on("SIGTERM", () => shutdown("SIGTERM"));
+    process.on("SIGINT", () => void shutdown("SIGINT"));
+    process.on("SIGTERM", () => void shutdown("SIGTERM"));
     return;
   }
 
