@@ -152,6 +152,14 @@ function validateIndexerConfig(raw: unknown, label: string): void {
       );
     }
   }
+  if (
+    idx.accountId !== undefined &&
+    (typeof idx.accountId !== "string" || !isValidPublicKey(idx.accountId))
+  ) {
+    throw new Error(
+      `Invalid ${label}.accountId "${String(idx.accountId)}": expected a valid G... Stellar public key`
+    );
+  }
 }
 
 export function parsePositiveIntFlag(
@@ -344,6 +352,22 @@ export function validateConfig(raw: unknown): SentinelConfig {
         cfg.keeper.minBalanceXlm < 0)
     ) {
       throw new Error("keeper.minBalanceXlm must be a non-negative number");
+    }
+    if (
+      cfg.keeper.batchSize !== undefined &&
+      (typeof cfg.keeper.batchSize !== "number" ||
+        !Number.isInteger(cfg.keeper.batchSize) ||
+        cfg.keeper.batchSize <= 0)
+    ) {
+      throw new Error("keeper.batchSize must be a positive integer");
+    }
+    if (
+      cfg.keeper.maxBatchesPerCycle !== undefined &&
+      (typeof cfg.keeper.maxBatchesPerCycle !== "number" ||
+        !Number.isInteger(cfg.keeper.maxBatchesPerCycle) ||
+        cfg.keeper.maxBatchesPerCycle <= 0)
+    ) {
+      throw new Error("keeper.maxBatchesPerCycle must be a positive integer");
     }
   }
 

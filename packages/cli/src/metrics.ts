@@ -20,7 +20,16 @@ function escapeLabel(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
 }
 
-export function renderPrometheusMetrics(snapshot: MetricsSnapshot): string {
+export interface RenderMetricsOptions {
+  /** Maximum per-entry metric pairs to emit per contract (default: 200). */
+  maxEntryMetricsPerContract?: number;
+}
+
+export function renderPrometheusMetrics(
+  snapshot: MetricsSnapshot,
+  options?: RenderMetricsOptions
+): string {
+  const maxEntries = options?.maxEntryMetricsPerContract ?? 200;
   const lines: string[] = [];
 
   lines.push(
@@ -67,6 +76,53 @@ export function renderPrometheusMetrics(snapshot: MetricsSnapshot): string {
   }
 
   lines.push(
+    "# HELP soroban_sentinel_contract_status Overall health status per contract (0=healthy, 1=warning, 2=critical, 3=archived)."
+  );
+  lines.push("# TYPE soroban_sentinel_contract_status gauge");
+  lines.push(
+    "# HELP soroban_sentinel_contract_entries_total Number of tracked entries per contract and health status."
+  );
+  lines.push("# TYPE soroban_sentinel_contract_entries_total gauge");
+  lines.push(
+    "# HELP soroban_sentinel_contract_min_remaining_ledgers Minimum remaining TTL in ledgers across tracked entries for each contract."
+  );
+  lines.push("# TYPE soroban_sentinel_contract_min_remaining_ledgers gauge");
+
+  for (const report of snapshot.reports) {
+    const contractLabels = `contract="${escapeLabel(
+      report.contractId
+    )}",network="${escapeLabel(report.network)}"`;
+    lines.push(
+      `soroban_sentinel_contract_status{${contractLabels}} ${
+        STATUS_CODE[report.overallStatus]
+      }`
+    );
+
+    const counts: Record<HealthStatus, number> = {
+      healthy: 0,
+      warning: 0,
+      critical: 0,
+      archived: 0,
+    };
+    let minRemaining = Infinity;
+    for (const entry of report.entries) {
+      counts[entry.status]++;
+      const rem = entry.remainingLedgers ?? 0;
+      if (rem < minRemaining) minRemaining = rem;
+    }
+    for (const status of Object.keys(counts) as HealthStatus[]) {
+      lines.push(
+        `soroban_sentinel_contract_entries_total{${contractLabels},status="${status}"} ${counts[status]}`
+      );
+    }
+    if (report.entries.length > 0) {
+      lines.push(
+        `soroban_sentinel_contract_min_remaining_ledgers{${contractLabels}} ${minRemaining}`
+      );
+    }
+  }
+
+  lines.push(
     "# HELP soroban_sentinel_entry_remaining_ledgers Remaining TTL in ledgers for each tracked entry (0 if archived)."
   );
   lines.push("# TYPE soroban_sentinel_entry_remaining_ledgers gauge");
@@ -76,7 +132,8 @@ export function renderPrometheusMetrics(snapshot: MetricsSnapshot): string {
   lines.push("# TYPE soroban_sentinel_entry_status gauge");
 
   for (const report of snapshot.reports) {
-    for (const entry of report.entries) {
+    const cappedEntries = report.entries.slice(0, Math.max(0, maxEntries));
+    for (const entry of cappedEntries) {
       const labels = `contract="${escapeLabel(
         report.contractId
       )}",network="${escapeLabel(report.network)}",entry="${escapeLabel(

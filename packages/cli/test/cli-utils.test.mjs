@@ -163,7 +163,62 @@ test("renderPrometheusMetrics formats metrics cleanly", () => {
   assert.match(out, /soroban_sentinel_last_cycle_success 1/);
   assert.match(out, /soroban_sentinel_keeper_balance_xlm 42\.5000000/);
   assert.match(out, /soroban_sentinel_keeper_runs_total\{action="extend",status="confirmed"\} 2/);
+  assert.match(out, /soroban_sentinel_contract_status\{contract=".*",network="testnet"\} 0/);
+  assert.match(out, /soroban_sentinel_contract_entries_total\{.*,status="healthy"\} 1/);
+  assert.match(out, /soroban_sentinel_contract_min_remaining_ledgers\{.*\} 199900/);
   assert.match(out, /soroban_sentinel_entry_remaining_ledgers\{.*\} 199900/);
+
+  const capped = renderPrometheusMetrics(
+    {
+      lastCycleTimestampMs: 1_700_000_000_000,
+      lastCycleSuccess: true,
+      keeperBalanceXlm: null,
+      keeperRuns: {},
+      reports: [
+        {
+          contractId: VALID_CONTRACT,
+          network: "testnet",
+          rpcUrl: "https://soroban-testnet.stellar.org",
+          currentLedger: 100,
+          wasmHash: null,
+          overallStatus: "healthy",
+          inspectedAt: "2026-12-07T00:00:00.000Z",
+          entries: [
+            {
+              keyLabel: "Entry 1",
+              kind: "instance",
+              contractId: VALID_CONTRACT,
+              ledgerKeyXdr: "AAAA",
+              liveUntilLedger: 200000,
+              currentLedger: 100,
+              remainingLedgers: 199900,
+              estimatedHours: 277.6,
+              estimatedDays: 11.57,
+              sizeBytes: 256,
+              status: "healthy",
+            },
+            {
+              keyLabel: "Entry 2",
+              kind: "persistent",
+              contractId: VALID_CONTRACT,
+              ledgerKeyXdr: "BBBB",
+              liveUntilLedger: 150000,
+              currentLedger: 100,
+              remainingLedgers: 149900,
+              estimatedHours: 208.2,
+              estimatedDays: 8.67,
+              sizeBytes: 128,
+              status: "healthy",
+            },
+          ],
+        },
+      ],
+    },
+    { maxEntryMetricsPerContract: 1 }
+  );
+  assert.match(capped, /entry="Entry 1"/);
+  assert.doesNotMatch(capped, /entry="Entry 2"/);
+  assert.match(capped, /soroban_sentinel_contract_min_remaining_ledgers\{.*\} 149900/);
 });
 
 test("parseIndexerProviderFlag & validateConfig handle indexer and autoDiscover", () => {
@@ -185,10 +240,19 @@ test("parseIndexerProviderFlag & validateConfig handle indexer and autoDiscover"
     alertTargets: [],
     indexer: {
       provider: "horizon",
+      accountId: VALID_G,
       maxPages: 15,
       maxKeys: 500,
       cacheTtlMs: 600000,
       durabilities: ["persistent"],
+    },
+    keeper: {
+      enabled: true,
+      sourcePublicKey: VALID_G,
+      extendToLedgers: 518400,
+      batchSize: 15,
+      maxBatchesPerCycle: 5,
+      extendTemporary: false,
     },
     contracts: [
       {
@@ -198,6 +262,8 @@ test("parseIndexerProviderFlag & validateConfig handle indexer and autoDiscover"
     ],
   });
   assert.equal(valid.indexer?.provider, "horizon");
+  assert.equal(valid.indexer?.accountId, VALID_G);
+  assert.equal(valid.keeper?.batchSize, 15);
 
   assert.throws(
     () =>

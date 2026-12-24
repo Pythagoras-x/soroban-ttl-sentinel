@@ -52,6 +52,7 @@ Options:
   --auto-discover                 Auto-discover storage keys via indexer and merge with --keys
   --indexer <provider>            Indexer provider: rpc (default), horizon, mercury, http
   --indexer-url <url>             Indexer endpoint URL (required for mercury/http)
+  --account <G...>                Optional Stellar account to scope Horizon history
   --max-pages <n>                 Max pagination pages for key discovery (default: 10)
   --max-keys <n>                  Max unique keys to discover per contract (default: 1000)
   --wasm-hash <hex>               Known WASM hash (fallback if instance is archived)
@@ -97,11 +98,14 @@ async function resolveCliKeys(params: {
     params.flags["start-ledger"] !== undefined
       ? parsePositiveIntFlag("start-ledger", params.flags["start-ledger"], 1)
       : undefined;
+  const accountId =
+    typeof params.flags.account === "string" ? params.flags.account : undefined;
 
   const indexer = createIndexer(
     {
       provider,
       url: indexerUrl,
+      accountId,
       maxPages,
       maxKeys,
       startLedger,
@@ -213,11 +217,14 @@ async function run(): Promise<void> {
       flags["start-ledger"] !== undefined
         ? parsePositiveIntFlag("start-ledger", flags["start-ledger"], 1)
         : undefined;
+    const accountId =
+      typeof flags.account === "string" ? flags.account : undefined;
 
     const indexer = createIndexer(
       {
         provider,
         url: indexerUrl,
+        accountId,
         maxPages,
         maxKeys,
         startLedger,
@@ -383,15 +390,37 @@ async function run(): Promise<void> {
     });
     const dispatcher = new AlertDispatcher(config.cooldownMs);
 
+    const discoveryCache = new Map<
+      string,
+      { fetchedAt: number; keys: StorageKeySpec[] }
+    >();
+
     const stateFilePath =
       config.stateFile ?? process.env.SENTINEL_STATE_FILE ?? ".sentinel-state.json";
     if (existsSync(stateFilePath)) {
       try {
-        const saved = JSON.parse(readFileSync(stateFilePath, "utf8"));
-        dispatcher.importState(saved);
+        const saved = JSON.parse(readFileSync(stateFilePath, "utf8")) as {
+          alerts?: Record<string, unknown>;
+          discoveryCache?: Record<
+            string,
+            { fetchedAt: number; keys: StorageKeySpec[] }
+          >;
+          lastSent?: Record<string, number>;
+          activeAlerts?: string[];
+        };
+        dispatcher.importState(saved.alerts ?? saved);
+        for (const [cid, entry] of Object.entries(saved.discoveryCache ?? {})) {
+          if (
+            entry &&
+            typeof entry.fetchedAt === "number" &&
+            Array.isArray(entry.keys)
+          ) {
+            discoveryCache.set(cid, entry);
+          }
+        }
       } catch (err) {
         console.warn(
-          `Warning: failed to load alert state from ${stateFilePath}:`,
+          `Warning: failed to load sentinel state from ${stateFilePath}:`,
           err instanceof Error ? err.message : String(err)
         );
       }
@@ -412,11 +441,6 @@ async function run(): Promise<void> {
       const k = `${action}:${status}`;
       keeperRuns[k] = (keeperRuns[k] ?? 0) + 1;
     };
-
-    const discoveryCache = new Map<
-      string,
-      { fetchedAt: number; keys: StorageKeySpec[] }
-    >();
 
     const resolveTargetStorageKeys = async (
       target: SentinelConfig["contracts"][number]
@@ -582,10 +606,25 @@ async function run(): Promise<void> {
               }
 
               if (target.autoExtend) {
+                const extendTemp = config.keeper.extendTemporary !== false;
+                const batchSize = Math.max(1, config.keeper.batchSize ?? 20);
+                const maxPerCycle =
+                  config.keeper.maxBatchesPerCycle !== undefined
+                    ? batchSize * config.keeper.maxBatchesPerCycle
+                    : Infinity;
+
                 const toExtend = report.entries
                   .filter(
-                    (e) => e.status === "warning" || e.status === "critical"
+                    (e) =>
+                      (e.status === "warning" || e.status === "critical") &&
+                      (extendTemp || e.kind !== "temporary")
                   )
+                  .sort(
+                    (a, b) =>
+                      (a.remainingLedgers ?? Infinity) -
+                      (b.remainingLedgers ?? Infinity)
+                  )
+                  .slice(0, maxPerCycle)
                   .map((e) => e.ledgerKeyXdr);
                 if (toExtend.length > 0) {
                   try {
@@ -597,6 +636,7 @@ async function run(): Promise<void> {
                       secretKey: watchDryRun ? undefined : keeperSecret,
                       dryRun: watchDryRun,
                       maxFeeStroops: config.keeper.maxFeeStroops,
+                      batchSize,
                     });
                     recordKeeperRun("extend", res.status);
                     console.log("Keeper (extend):", JSON.stringify(res));
@@ -683,11 +723,18 @@ async function run(): Promise<void> {
         try {
           writeFileSync(
             stateFilePath,
-            `${JSON.stringify(dispatcher.exportState(), null, 2)}\n`
+            `${JSON.stringify(
+              {
+                alerts: dispatcher.exportState(),
+                discoveryCache: Object.fromEntries(discoveryCache.entries()),
+              },
+              null,
+              2
+            )}\n`
           );
         } catch (err) {
           console.warn(
-            `Warning: failed to persist alert state to ${stateFilePath}:`,
+            `Warning: failed to persist sentinel state to ${stateFilePath}:`,
             err instanceof Error ? err.message : String(err)
           );
         }
