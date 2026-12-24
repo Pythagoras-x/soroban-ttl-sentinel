@@ -3,6 +3,12 @@
   "warningLedgers": 120960,
   "criticalLedgers": 34560,
   "cooldownMs": 3600000,
+  "indexer": {
+    "provider": "horizon",
+    "maxPages": 10,
+    "maxKeys": 1000,
+    "cacheTtlMs": 900000
+  },
   "alertTargets": [
     {
       "type": "slack",
@@ -29,6 +35,7 @@
           "value": "Config"
         }
       ],
+      "autoDiscover": false,
       "autoExtend": false,
       "autoRestore": false
     }

@@ -4,11 +4,14 @@ import {
   DEFAULT_THRESHOLDS,
   LEDGERS_PER_DAY,
   SorobanTtlInspector,
+  createIndexer,
   fetchNetworkRentParams,
   forecastContractRent,
+  mergeStorageKeys,
   parseStorageKeySpecs,
   type ContractInspectionReport,
   type ContractRentForecast,
+  type IndexerProvider,
   type NetworkPreset,
   type StorageKeySpec,
 } from "@soroban-sentinel/core";
@@ -30,6 +33,10 @@ export default function App() {
   const [warningDays, setWarningDays] = useState(7);
   const [criticalDays, setCriticalDays] = useState(2);
   const [autoRefreshSec, setAutoRefreshSec] = useState<0 | 30 | 60>(0);
+  const [indexerProvider, setIndexerProvider] = useState<IndexerProvider>("rpc");
+  const [indexerUrl, setIndexerUrl] = useState("");
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverySummary, setDiscoverySummary] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<ContractInspectionReport | null>(null);
@@ -105,6 +112,61 @@ export default function App() {
     []
   );
 
+  const handleDiscoverKeys = useCallback(async () => {
+    const trimmedId = contractId.trim();
+    if (!trimmedId) return;
+    setDiscovering(true);
+    setDiscoverySummary(null);
+    setError(null);
+    try {
+      const indexer = createIndexer(
+        {
+          provider: indexerProvider,
+          url: indexerUrl.trim() || undefined,
+          maxPages: 5,
+          maxKeys: 200,
+        },
+        {
+          network,
+          rpcUrl: customRpcUrl.trim() || undefined,
+        }
+      );
+      const res = await indexer.discoverKeys(trimmedId);
+      const merged = mergeStorageKeys(trimmedId, parsedKeys, res.keys);
+      const serialized = merged
+        .map((k) => `${k.durability}:${k.type}:${k.value}`)
+        .join(", ");
+      setCustomKeysRaw(serialized);
+      setDiscoverySummary(
+        `Discovered ${res.keys.length} key(s) via ${res.provider} (${res.pagesScanned} page(s))`
+      );
+      await runInspection(
+        network,
+        trimmedId,
+        serialized,
+        customRpcUrl,
+        knownWasmHash,
+        warningDays,
+        criticalDays
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiscovering(false);
+    }
+  }, [
+    contractId,
+    indexerProvider,
+    indexerUrl,
+    network,
+    customRpcUrl,
+    parsedKeys,
+    knownWasmHash,
+    warningDays,
+    criticalDays,
+    runInspection,
+  ]);
+
   useEffect(() => {
     runInspection("testnet", DEFAULT_TESTNET_CONTRACT, "", "", "", 7, 2);
   }, [runInspection]);
@@ -170,12 +232,19 @@ export default function App() {
           customKeysRaw={customKeysRaw}
           customRpcUrl={customRpcUrl}
           knownWasmHash={knownWasmHash}
+          indexerProvider={indexerProvider}
+          indexerUrl={indexerUrl}
+          discovering={discovering}
+          discoverySummary={discoverySummary}
           keysParseError={keysParseError}
           loading={loading}
           onContractIdChange={setContractId}
           onCustomKeysChange={setCustomKeysRaw}
           onCustomRpcUrlChange={setCustomRpcUrl}
           onKnownWasmHashChange={setKnownWasmHash}
+          onIndexerProviderChange={setIndexerProvider}
+          onIndexerUrlChange={setIndexerUrl}
+          onDiscoverKeys={handleDiscoverKeys}
           onInspect={() =>
             runInspection(
               network,

@@ -1,16 +1,24 @@
-import { RefreshCw, Search } from "lucide-react";
+import { Compass, RefreshCw, Search } from "lucide-react";
+import type { IndexerProvider } from "@soroban-sentinel/core";
 
 interface ContractSearchBarProps {
   contractId: string;
   customKeysRaw: string;
   customRpcUrl: string;
   knownWasmHash: string;
+  indexerProvider: IndexerProvider;
+  indexerUrl: string;
+  discovering: boolean;
+  discoverySummary: string | null;
   keysParseError: string | null;
   loading: boolean;
   onContractIdChange: (val: string) => void;
   onCustomKeysChange: (val: string) => void;
   onCustomRpcUrlChange: (val: string) => void;
   onKnownWasmHashChange: (val: string) => void;
+  onIndexerProviderChange: (val: IndexerProvider) => void;
+  onIndexerUrlChange: (val: string) => void;
+  onDiscoverKeys: () => void;
   onInspect: () => void;
 }
 
@@ -19,12 +27,19 @@ export function ContractSearchBar({
   customKeysRaw,
   customRpcUrl,
   knownWasmHash,
+  indexerProvider,
+  indexerUrl,
+  discovering,
+  discoverySummary,
   keysParseError,
   loading,
   onContractIdChange,
   onCustomKeysChange,
   onCustomRpcUrlChange,
   onKnownWasmHashChange,
+  onIndexerProviderChange,
+  onIndexerUrlChange,
+  onDiscoverKeys,
   onInspect,
 }: ContractSearchBarProps) {
   const handleSubmit = (e: React.FormEvent) => {
@@ -107,6 +122,50 @@ export function ContractSearchBar({
             {loading ? "Querying..." : "Inspect Live RPC"}
           </button>
         </div>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-800/80 pt-3.5">
+        <span className="text-[11px] font-medium text-slate-400">
+          Key Discovery Indexer:
+        </span>
+        <select
+          value={indexerProvider}
+          onChange={(e) =>
+            onIndexerProviderChange(e.target.value as IndexerProvider)
+          }
+          className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+        >
+          <option value="rpc">Soroban RPC (paginated)</option>
+          <option value="horizon">Horizon (full-history meta)</option>
+          <option value="mercury">Mercury / Zephyr (GraphQL)</option>
+          <option value="http">Custom HTTP Indexer</option>
+        </select>
+        {(indexerProvider === "mercury" ||
+          indexerProvider === "http" ||
+          indexerProvider === "horizon") && (
+          <input
+            value={indexerUrl}
+            onChange={(e) => onIndexerUrlChange(e.target.value)}
+            placeholder={
+              indexerProvider === "horizon"
+                ? "Optional Horizon URL override"
+                : "https://indexer.example.com/..."
+            }
+            className="min-w-[220px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+          />
+        )}
+        <button
+          type="button"
+          disabled={discovering || loading}
+          onClick={onDiscoverKeys}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-amber-500/50 hover:text-amber-300 disabled:opacity-50"
+        >
+          <Compass className={`h-3.5 w-3.5 ${discovering ? "animate-spin" : ""}`} />
+          {discovering ? "Discovering..." : "Auto-Discover Keys"}
+        </button>
+        {discoverySummary && (
+          <span className="text-[11px] text-emerald-300">{discoverySummary}</span>
+        )}
       </div>
     </form>
   );

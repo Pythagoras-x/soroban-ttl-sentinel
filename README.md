@@ -86,7 +86,7 @@ Source: [`packages/cli/src/`](packages/cli/src)
 |---|---|
 | `inspect <contractId>` | Queries live TTL of Contract Instance, WASM Bytecode, and optional storage keys |
 | `forecast <contractId>` | Inspects contract entries and projects XLM state-rent costs over custom day horizons |
-| `discover <contractId>` | Scans recent RPC transactions to discover active `persistent` / `temporary` storage keys |
+| `discover <contractId>` | Scans paginated RPC, Horizon full-history, Mercury GraphQL, or custom HTTP indexers to discover active `persistent` / `temporary` storage keys |
 | `extend <contractId>` | Builds, simulates (`--dry-run`), or signs & submits batched `ExtendFootprintTTL` transactions |
 | `restore <contractId>` | Builds, simulates (`--dry-run`), or signs & submits `RestoreFootprint` for archived persistent/instance/WASM entries |
 | `watch` | Runs a continuous (or `--once`) monitor loop with webhook alerts, optional `/metrics` & `/healthz`, and auto-keeper |
@@ -100,6 +100,11 @@ Source: [`packages/cli/src/`](packages/cli/src)
 | `--network-passphrase <str>` | Network default | Custom Stellar network passphrase (e.g. Futurenet or standalone) |
 | `--rpc <url>` | Network default | Custom Soroban RPC endpoint (`http://` supported for local nodes) |
 | `--keys <spec,...>` | `""` | Comma-separated custom storage keys: `<persistent\|temporary>:<symbol\|string\|u32\|u64\|i128\|bytes\|address\|vec\|xdr>:<value>` |
+| `--auto-discover` | `false` | Auto-discover contract storage keys via `--indexer` and merge with `--keys` |
+| `--indexer <provider>` | `rpc` | Key discovery provider: `rpc`, `horizon`, `mercury`, or `http` |
+| `--indexer-url <url>` | — | Custom indexer endpoint URL (required for `mercury` and `http`) |
+| `--max-pages <n>` | `10` | Maximum pagination pages for key discovery |
+| `--max-keys <n>` | `1000` | Maximum unique keys to discover per contract |
 | `--wasm-hash <hex>` | — | Known WASM hash fallback when the contract instance itself is archived |
 | `--horizons <days,...>` | `30,90,180,365` | Rent forecast horizons in days |
 | `--extend-to <ledgers>` | `518400` | Target TTL extension in ledgers (~30 days at 17,280 ledgers/day) |
@@ -370,8 +375,8 @@ docker run --rm \
 
 ## Roadmap
 
-1. **M1 — Core, CLI & Live Dashboard** *(Current)*: Live RPC TTL inspection, XLM rent forecasting, Slack/Discord/webhook alerting, `ExtendFootprintTTL` / `RestoreFootprint` keeper, and web UI.
-2. **M2 — Automatic Key Discovery**: Ledger-event and contract-invocation indexing to automatically discover active `Persistent` keys without manual key lists.
+1. **M1 — Core, CLI & Live Dashboard** *(Completed)*: Live RPC TTL inspection, XLM rent forecasting, Slack/Discord/webhook alerting, `ExtendFootprintTTL` / `RestoreFootprint` keeper, and web UI.
+2. **M2 — Full-History Indexer & Automatic Key Discovery** *(Completed)*: Pluggable `StorageKeyIndexer` (`rpc` paginated, `horizon` full-history `result_meta_xdr`, `mercury` GraphQL, and generic `http` indexers) with `watch` daemon caching and automatic key merging.
 3. **M3 — Production Observability**: Prometheus `/metrics` exporter, Docker image, and multi-protocol hosted monitoring.
 
 ---

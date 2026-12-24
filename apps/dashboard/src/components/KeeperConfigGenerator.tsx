@@ -12,6 +12,7 @@ import {
   LEDGERS_PER_DAY,
   isValidPublicKey,
   type AlertTarget,
+  type IndexerProvider,
   type NetworkPreset,
   type SentinelConfig,
   type StorageKeySpec,
@@ -47,6 +48,9 @@ export function KeeperConfigGenerator({
   ]);
   const [autoExtend, setAutoExtend] = useState(true);
   const [autoRestore, setAutoRestore] = useState(false);
+  const [autoDiscover, setAutoDiscover] = useState(true);
+  const [indexerProvider, setIndexerProvider] =
+    useState<IndexerProvider>("horizon");
   const [sourcePublicKey, setSourcePublicKey] = useState("G...");
   const [extendDays, setExtendDays] = useState(30);
   const [maxFeeStroops, setMaxFeeStroops] = useState(10_000_000);
@@ -77,6 +81,16 @@ export function KeeperConfigGenerator({
     warningLedgers: warningDays * LEDGERS_PER_DAY,
     criticalLedgers: criticalDays * LEDGERS_PER_DAY,
     cooldownMs: 3_600_000,
+    ...(autoDiscover
+      ? {
+          indexer: {
+            provider: indexerProvider,
+            maxPages: 10,
+            maxKeys: 1000,
+            cacheTtlMs: 900_000,
+          },
+        }
+      : {}),
     alertTargets: alertTargets.filter((t) => t.url.trim().length > 0),
     keeper: {
       enabled: keeperEnabled,
@@ -92,6 +106,7 @@ export function KeeperConfigGenerator({
         contractId,
         ...(wasmHash ? { wasmHash } : {}),
         storageKeys,
+        autoDiscover,
         autoExtend,
         autoRestore,
       },
@@ -286,7 +301,30 @@ export function KeeperConfigGenerator({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={autoDiscover}
+                onChange={(e) => setAutoDiscover(e.target.checked)}
+                className="accent-amber-400"
+              />
+              Auto-Discover Keys
+            </label>
+            {autoDiscover && (
+              <select
+                value={indexerProvider}
+                onChange={(e) =>
+                  setIndexerProvider(e.target.value as IndexerProvider)
+                }
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              >
+                <option value="horizon">Horizon</option>
+                <option value="rpc">Soroban RPC</option>
+                <option value="mercury">Mercury</option>
+                <option value="http">HTTP</option>
+              </select>
+            )}
             <label className="flex items-center gap-2 text-xs text-slate-300">
               <input
                 type="checkbox"
