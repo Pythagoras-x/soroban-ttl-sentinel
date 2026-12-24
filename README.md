@@ -101,8 +101,9 @@ Source: [`packages/cli/src/`](packages/cli/src)
 | `--rpc <url>` | Network default | Custom Soroban RPC endpoint (`http://` supported for local nodes) |
 | `--keys <spec,...>` | `""` | Comma-separated custom storage keys: `<persistent\|temporary>:<symbol\|string\|u32\|u64\|i128\|bytes\|address\|vec\|xdr>:<value>` |
 | `--auto-discover` | `false` | Auto-discover contract storage keys via `--indexer` and merge with `--keys` |
-| `--indexer <provider>` | `rpc` | Key discovery provider: `rpc`, `horizon`, `mercury`, or `http` |
+| `--indexer <provider>` | `rpc` | Key discovery provider: `rpc`, `horizon`, `mercury`, or `http` (use `mercury`/`http` for high-traffic Mainnet contracts) |
 | `--indexer-url <url>` | — | Custom indexer endpoint URL (required for `mercury` and `http`) |
+| `--account <G...>` | — | Optional Stellar `G...` account ID to scope Horizon `/accounts/{id}/transactions` scans |
 | `--max-pages <n>` | `10` | Maximum pagination pages for key discovery |
 | `--max-keys <n>` | `1000` | Maximum unique keys to discover per contract |
 | `--wasm-hash <hex>` | — | Known WASM hash fallback when the contract instance itself is archived |

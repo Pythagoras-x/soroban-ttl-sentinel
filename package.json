@@ -11,6 +11,6 @@
     "build:dashboard": "pnpm --filter @soroban-sentinel/dashboard build",
     "dev:dashboard": "pnpm --filter @soroban-sentinel/dashboard dev",
     "build": "pnpm run build:core && pnpm run build:cli && pnpm run build:dashboard",
-    "test": "pnpm run test:core && pnpm run test:cli"
+    "test": "pnpm run build:core && pnpm run build:cli && pnpm run test:core && pnpm run test:cli"
   }
 }
