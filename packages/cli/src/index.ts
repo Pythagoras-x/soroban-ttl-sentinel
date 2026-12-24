@@ -8,16 +8,22 @@ import {
   DEFAULT_THRESHOLDS,
   SorobanTtlInspector,
   SorobanTtlKeeper,
+  createIndexer,
   fetchNetworkRentParams,
   forecastContractRent,
   getAccountBalanceStroops,
+  mergeStorageKeys,
   parseStorageKeySpecs,
   type ContractInspectionReport,
+  type IndexerConfig,
+  type NetworkPreset,
   type SentinelConfig,
+  type StorageKeySpec,
 } from "@soroban-sentinel/core";
 import {
   parseFlags,
   parseHorizonsFlag,
+  parseIndexerProviderFlag,
   parseNetworkFlag,
   parsePositiveIntFlag,
   validateConfig,
@@ -43,6 +49,11 @@ Options:
   --network-passphrase <phrase>   Custom Stellar network passphrase
   --rpc <url>                     Custom Soroban RPC URL
   --keys <spec,...>               Custom keys (e.g. persistent:symbol:Config)
+  --auto-discover                 Auto-discover storage keys via indexer and merge with --keys
+  --indexer <provider>            Indexer provider: rpc (default), horizon, mercury, http
+  --indexer-url <url>             Indexer endpoint URL (required for mercury/http)
+  --max-pages <n>                 Max pagination pages for key discovery (default: 10)
+  --max-keys <n>                  Max unique keys to discover per contract (default: 1000)
   --wasm-hash <hex>               Known WASM hash (fallback if instance is archived)
   --horizons <30,90,180,365>      Forecast horizons in days
   --extend-to <ledgers>           Target TTL extension in ledgers (default: 518400)
@@ -57,6 +68,52 @@ Options:
   --force                         Overwrite existing sentinel.config.json on init
   --json                          Output machine-readable JSON
 `);
+}
+
+async function resolveCliKeys(params: {
+  contractId: string;
+  manualKeys: StorageKeySpec[];
+  flags: Record<string, string | boolean>;
+  network: NetworkPreset;
+  rpcUrl?: string;
+}): Promise<StorageKeySpec[]> {
+  if (!params.flags["auto-discover"]) {
+    return params.manualKeys;
+  }
+  const provider = parseIndexerProviderFlag(params.flags.indexer);
+  const indexerUrl =
+    typeof params.flags["indexer-url"] === "string"
+      ? params.flags["indexer-url"]
+      : undefined;
+  const maxPages =
+    params.flags["max-pages"] !== undefined
+      ? parsePositiveIntFlag("max-pages", params.flags["max-pages"], 10)
+      : 10;
+  const maxKeys =
+    params.flags["max-keys"] !== undefined
+      ? parsePositiveIntFlag("max-keys", params.flags["max-keys"], 1000)
+      : 1000;
+  const startLedger =
+    params.flags["start-ledger"] !== undefined
+      ? parsePositiveIntFlag("start-ledger", params.flags["start-ledger"], 1)
+      : undefined;
+
+  const indexer = createIndexer(
+    {
+      provider,
+      url: indexerUrl,
+      maxPages,
+      maxKeys,
+      startLedger,
+    },
+    {
+      network: params.network,
+      rpcUrl: params.rpcUrl,
+      resolveEnv: (name) => process.env[name],
+    }
+  );
+  const discovered = await indexer.discoverKeys(params.contractId);
+  return mergeStorageKeys(params.contractId, params.manualKeys, discovered.keys);
 }
 
 async function run(): Promise<void> {
@@ -82,7 +139,13 @@ async function run(): Promise<void> {
   if (command === "inspect") {
     const contractId = positional[0];
     if (!contractId) throw new Error("Missing <contractId>");
-    const keys = parseStorageKeySpecs(keysFlag);
+    const keys = await resolveCliKeys({
+      contractId,
+      manualKeys: parseStorageKeySpecs(keysFlag),
+      flags,
+      network,
+      rpcUrl,
+    });
     const inspector = new SorobanTtlInspector(network, rpcUrl);
     const report = await inspector.inspectContract(
       contractId,
@@ -102,7 +165,13 @@ async function run(): Promise<void> {
   if (command === "forecast") {
     const contractId = positional[0];
     if (!contractId) throw new Error("Missing <contractId>");
-    const keys = parseStorageKeySpecs(keysFlag);
+    const keys = await resolveCliKeys({
+      contractId,
+      manualKeys: parseStorageKeySpecs(keysFlag),
+      flags,
+      network,
+      rpcUrl,
+    });
     const horizons = parseHorizonsFlag(flags.horizons);
 
     const inspector = new SorobanTtlInspector(network, rpcUrl);
@@ -132,25 +201,51 @@ async function run(): Promise<void> {
   if (command === "discover") {
     const contractId = positional[0];
     if (!contractId) throw new Error("Missing <contractId>");
+    const provider = parseIndexerProviderFlag(flags.indexer);
+    const indexerUrl =
+      typeof flags["indexer-url"] === "string"
+        ? flags["indexer-url"]
+        : undefined;
     const limit = parsePositiveIntFlag("limit", flags.limit, 100);
+    const maxPages = parsePositiveIntFlag("max-pages", flags["max-pages"], 10);
+    const maxKeys = parsePositiveIntFlag("max-keys", flags["max-keys"], 1000);
     const startLedger =
       flags["start-ledger"] !== undefined
         ? parsePositiveIntFlag("start-ledger", flags["start-ledger"], 1)
         : undefined;
 
-    const inspector = new SorobanTtlInspector(network, rpcUrl);
-    const keys = await inspector.discoverStorageKeys(contractId, {
+    const indexer = createIndexer(
+      {
+        provider,
+        url: indexerUrl,
+        maxPages,
+        maxKeys,
+        startLedger,
+      },
+      {
+        network,
+        rpcUrl,
+        resolveEnv: (name) => process.env[name],
+      }
+    );
+    const result = await indexer.discoverKeys(contractId, {
       startLedger,
       limit,
+      maxPages,
+      maxKeys,
     });
 
     if (asJson) {
-      console.log(JSON.stringify(keys, null, 2));
-    } else if (keys.length === 0) {
-      console.log("No contract storage keys discovered in recent transactions.");
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.keys.length === 0) {
+      console.log(
+        `No contract storage keys discovered via ${result.provider} (${result.pagesScanned} page(s) scanned).`
+      );
     } else {
-      console.log(`Discovered ${keys.length} storage key(s):`);
-      for (const k of keys) {
+      console.log(
+        `Discovered ${result.keys.length} storage key(s) via ${result.provider} (${result.pagesScanned} page(s)${result.truncated ? ", truncated" : ""}):`
+      );
+      for (const k of result.keys) {
         console.log(`  ${k.durability}:${k.type}:${k.value}`);
       }
     }
@@ -169,7 +264,13 @@ async function run(): Promise<void> {
       flags["max-fee"] !== undefined
         ? parsePositiveIntFlag("max-fee", flags["max-fee"], 1)
         : undefined;
-    const keys = parseStorageKeySpecs(keysFlag);
+    const keys = await resolveCliKeys({
+      contractId,
+      manualKeys: parseStorageKeySpecs(keysFlag),
+      flags,
+      network,
+      rpcUrl,
+    });
 
     const isDryRunFlag = Boolean(flags["dry-run"]);
     const secretKey = isDryRunFlag
@@ -312,6 +413,54 @@ async function run(): Promise<void> {
       keeperRuns[k] = (keeperRuns[k] ?? 0) + 1;
     };
 
+    const discoveryCache = new Map<
+      string,
+      { fetchedAt: number; keys: StorageKeySpec[] }
+    >();
+
+    const resolveTargetStorageKeys = async (
+      target: SentinelConfig["contracts"][number]
+    ): Promise<StorageKeySpec[]> => {
+      const manual = target.storageKeys ?? [];
+      if (!target.autoDiscover) return manual;
+
+      const idxConfig: IndexerConfig =
+        typeof target.autoDiscover === "object"
+          ? target.autoDiscover
+          : config.indexer ?? { provider: "rpc" };
+
+      const cacheTtlMs = idxConfig.cacheTtlMs ?? 900_000;
+      const cached = discoveryCache.get(target.contractId);
+      if (cached && Date.now() - cached.fetchedAt < cacheTtlMs) {
+        return mergeStorageKeys(target.contractId, manual, cached.keys);
+      }
+
+      try {
+        const indexer = createIndexer(idxConfig, {
+          network: config.network,
+          rpcUrl: config.rpcUrl,
+          resolveEnv: (name) => process.env[name],
+        });
+        const discovered = await indexer.discoverKeys(target.contractId);
+        discoveryCache.set(target.contractId, {
+          fetchedAt: Date.now(),
+          keys: discovered.keys,
+        });
+        console.log(
+          `Indexer (${discovered.provider}) discovered ${discovered.keys.length} key(s) for ${target.contractId}`
+        );
+        return mergeStorageKeys(target.contractId, manual, discovered.keys);
+      } catch (err) {
+        console.warn(
+          `Warning: key discovery failed for ${target.contractId}:`,
+          err instanceof Error ? err.message : String(err)
+        );
+        return cached
+          ? mergeStorageKeys(target.contractId, manual, cached.keys)
+          : manual;
+      }
+    };
+
     let activeCycle: Promise<void> | null = null;
 
     const runCycle = async () => {
@@ -360,9 +509,10 @@ async function run(): Promise<void> {
 
         for (const target of config.contracts) {
           try {
+            const effectiveKeys = await resolveTargetStorageKeys(target);
             let report = await inspector.inspectContract(
               target.contractId,
-              target.storageKeys ?? [],
+              effectiveKeys,
               {
                 warningLedgers: config.warningLedgers,
                 criticalLedgers: config.criticalLedgers,
@@ -493,7 +643,7 @@ async function run(): Promise<void> {
             if (keeperMutated) {
               report = await inspector.inspectContract(
                 target.contractId,
-                target.storageKeys ?? [],
+                effectiveKeys,
                 {
                   warningLedgers: config.warningLedgers,
                   criticalLedgers: config.criticalLedgers,

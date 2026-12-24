@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   parseFlags,
   parseHorizonsFlag,
+  parseIndexerProviderFlag,
   parseNetworkFlag,
   parsePositiveIntFlag,
   validateConfig,
@@ -163,4 +164,51 @@ test("renderPrometheusMetrics formats metrics cleanly", () => {
   assert.match(out, /soroban_sentinel_keeper_balance_xlm 42\.5000000/);
   assert.match(out, /soroban_sentinel_keeper_runs_total\{action="extend",status="confirmed"\} 2/);
   assert.match(out, /soroban_sentinel_entry_remaining_ledgers\{.*\} 199900/);
+});
+
+test("parseIndexerProviderFlag & validateConfig handle indexer and autoDiscover", () => {
+  assert.equal(parseIndexerProviderFlag(undefined), "rpc");
+  assert.equal(parseIndexerProviderFlag("horizon"), "horizon");
+  assert.equal(parseIndexerProviderFlag("mercury"), "mercury");
+  assert.equal(parseIndexerProviderFlag("http"), "http");
+  assert.throws(() => parseIndexerProviderFlag("unknown"), /Invalid --indexer/);
+
+  const parsed = parseFlags(["--auto-discover", VALID_CONTRACT, "--indexer=horizon"]);
+  assert.equal(parsed.flags["auto-discover"], true);
+  assert.equal(parsed.flags.indexer, "horizon");
+  assert.deepEqual(parsed.positional, [VALID_CONTRACT]);
+
+  const valid = validateConfig({
+    network: "mainnet",
+    warningLedgers: 120960,
+    criticalLedgers: 34560,
+    alertTargets: [],
+    indexer: {
+      provider: "horizon",
+      maxPages: 15,
+      maxKeys: 500,
+      cacheTtlMs: 600000,
+      durabilities: ["persistent"],
+    },
+    contracts: [
+      {
+        contractId: VALID_CONTRACT,
+        autoDiscover: true,
+      },
+    ],
+  });
+  assert.equal(valid.indexer?.provider, "horizon");
+
+  assert.throws(
+    () =>
+      validateConfig({
+        network: "mainnet",
+        warningLedgers: 120960,
+        criticalLedgers: 34560,
+        alertTargets: [],
+        indexer: { provider: "mercury" },
+        contracts: [{ contractId: VALID_CONTRACT }],
+      }),
+    /url is required/
+  );
 });

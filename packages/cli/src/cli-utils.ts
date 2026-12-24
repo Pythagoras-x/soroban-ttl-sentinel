@@ -3,11 +3,21 @@ import {
   buildWasmLedgerKey,
   isValidContractId,
   isValidPublicKey,
+  type IndexerConfig,
+  type IndexerProvider,
   type NetworkPreset,
   type SentinelConfig,
 } from "@soroban-sentinel/core";
 
-const BOOLEAN_FLAGS = new Set(["dry-run", "once", "json", "help", "h", "force"]);
+const BOOLEAN_FLAGS = new Set([
+  "dry-run",
+  "once",
+  "json",
+  "help",
+  "h",
+  "force",
+  "auto-discover",
+]);
 
 export function parseFlags(args: string[]): {
   positional: string[];
@@ -55,6 +65,93 @@ export function parseNetworkFlag(raw: string | boolean | undefined): NetworkPres
   throw new Error(
     `Invalid --network "${String(raw)}": expected "testnet" or "mainnet"`
   );
+}
+
+const VALID_INDEXER_PROVIDERS = new Set<IndexerProvider>([
+  "rpc",
+  "horizon",
+  "mercury",
+  "http",
+]);
+
+export function parseIndexerProviderFlag(
+  raw: string | boolean | undefined
+): IndexerProvider {
+  if (raw === undefined) return "rpc";
+  if (
+    typeof raw === "string" &&
+    VALID_INDEXER_PROVIDERS.has(raw as IndexerProvider)
+  ) {
+    return raw as IndexerProvider;
+  }
+  throw new Error(
+    `Invalid --indexer "${String(raw)}": expected "rpc", "horizon", "mercury", or "http"`
+  );
+}
+
+function validateIndexerConfig(raw: unknown, label: string): void {
+  if (!raw || typeof raw !== "object") {
+    throw new Error(`${label} must be an object`);
+  }
+  const idx = raw as Partial<IndexerConfig>;
+  if (!idx.provider || !VALID_INDEXER_PROVIDERS.has(idx.provider)) {
+    throw new Error(
+      `Invalid ${label}.provider "${String(idx.provider)}": expected rpc, horizon, mercury, or http`
+    );
+  }
+  if ((idx.provider === "mercury" || idx.provider === "http") && !idx.url) {
+    throw new Error(`${label}.url is required for provider "${idx.provider}"`);
+  }
+  if (idx.url !== undefined) {
+    if (typeof idx.url !== "string" || !idx.url.trim()) {
+      throw new Error(`${label}.url must be a non-empty URL string`);
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(idx.url);
+    } catch {
+      throw new Error(`Invalid ${label}.url "${idx.url}"`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(
+        `Invalid ${label}.url protocol "${parsed.protocol}": expected http: or https:`
+      );
+    }
+  }
+  if (
+    idx.maxPages !== undefined &&
+    (typeof idx.maxPages !== "number" ||
+      !Number.isInteger(idx.maxPages) ||
+      idx.maxPages <= 0)
+  ) {
+    throw new Error(`${label}.maxPages must be a positive integer`);
+  }
+  if (
+    idx.maxKeys !== undefined &&
+    (typeof idx.maxKeys !== "number" ||
+      !Number.isInteger(idx.maxKeys) ||
+      idx.maxKeys <= 0)
+  ) {
+    throw new Error(`${label}.maxKeys must be a positive integer`);
+  }
+  if (
+    idx.cacheTtlMs !== undefined &&
+    (typeof idx.cacheTtlMs !== "number" ||
+      !Number.isFinite(idx.cacheTtlMs) ||
+      idx.cacheTtlMs < 0)
+  ) {
+    throw new Error(`${label}.cacheTtlMs must be a non-negative number`);
+  }
+  if (idx.durabilities !== undefined) {
+    if (
+      !Array.isArray(idx.durabilities) ||
+      idx.durabilities.some((d) => d !== "persistent" && d !== "temporary")
+    ) {
+      throw new Error(
+        `${label}.durabilities must be an array of "persistent" and/or "temporary"`
+      );
+    }
+  }
 }
 
 export function parsePositiveIntFlag(
@@ -181,6 +278,20 @@ export function validateConfig(raw: unknown): SentinelConfig {
         buildStorageLedgerKey(contract.contractId, spec);
       }
     }
+
+    if (
+      contract.autoDiscover !== undefined &&
+      typeof contract.autoDiscover !== "boolean"
+    ) {
+      validateIndexerConfig(
+        contract.autoDiscover,
+        `contracts[${contract.contractId}].autoDiscover`
+      );
+    }
+  }
+
+  if (cfg.indexer !== undefined) {
+    validateIndexerConfig(cfg.indexer, "config.indexer");
   }
 
   if (!Array.isArray(cfg.alertTargets)) {
