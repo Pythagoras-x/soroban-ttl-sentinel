@@ -1,4 +1,4 @@
-import { Address, rpc, xdr } from "@stellar/stellar-sdk";
+import { Address, StrKey, rpc, xdr } from "@stellar/stellar-sdk";
 import {
   DEFAULT_RPC_URLS,
   buildStorageLedgerKey,
@@ -29,6 +29,56 @@ export interface StorageKeyIndexer {
     contractId: string,
     options?: KeyDiscoveryOptions
   ): Promise<KeyDiscoveryResult>;
+}
+
+function shortenAddress(addr: string): string {
+  if (addr.length <= 12) return addr;
+  return `${addr.slice(0, 4)}...${addr.slice(-4)}`;
+}
+
+/**
+ * Format a Soroban `ScVal` storage key into a compact, human-readable label.
+ */
+export function formatScValLabel(scVal: xdr.ScVal): string {
+  try {
+    switch (scVal.type) {
+      case "scvSymbol":
+        return scVal.sym.toString();
+      case "scvString":
+        return scVal.str.toString();
+      case "scvU32":
+        return String(scVal.u32);
+      case "scvI32":
+        return String(scVal.i32);
+      case "scvU64":
+        return scVal.u64.toString();
+      case "scvI64":
+        return scVal.i64.toString();
+      case "scvBool":
+        return String(scVal.b);
+      case "scvAddress":
+        return shortenAddress(Address.fromScAddress(scVal.address).toString());
+      case "scvBytes": {
+        const bytes = scVal.bytes.value;
+        const hex = Array.from(bytes)
+          .slice(0, 8)
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+        return `0x${bytes.length > 8 ? `${hex}...` : hex}`;
+      }
+      case "scvVec": {
+        const items = (scVal.vec ?? []).map((item) => formatScValLabel(item));
+        if (items.length === 2) {
+          return `${items[0]}(${items[1]})`;
+        }
+        return `[${items.join(", ")}]`;
+      }
+      default:
+        return scVal.type.replace(/^scv/, "");
+    }
+  } catch {
+    return "ScVal";
+  }
 }
 
 /**
@@ -142,7 +192,7 @@ export function extractContractStorageKeysFromMeta(
 
         const keyXdr = contractDataKey.key.toXDR("base64");
         out.push({
-          label: `Discovered (${durability})`,
+          label: `${formatScValLabel(contractDataKey.key)} (${durability})`,
           durability,
           type: "xdr",
           value: keyXdr,
@@ -244,7 +294,7 @@ function normalizeExternalEntry(
       label:
         typeof obj.label === "string"
           ? obj.label
-          : `Discovered (${durability})`,
+          : `${formatScValLabel(cd.key)} (${durability})`,
       durability,
       type: "xdr",
       value: cd.key.toXDR("base64"),
@@ -270,7 +320,7 @@ function normalizeExternalEntry(
       label:
         typeof obj.label === "string"
           ? obj.label
-          : `Discovered (${durability})`,
+          : `${formatScValLabel(scVal)} (${durability})`,
       durability,
       type: "xdr",
       value: scVal.toXDR("base64"),
@@ -392,6 +442,7 @@ export class RpcHistoryIndexer implements StorageKeyIndexer {
 export class HorizonHistoryIndexer implements StorageKeyIndexer {
   public readonly provider: IndexerProvider = "horizon";
   public readonly horizonUrl: string;
+  private readonly defaultAccountId?: string;
   private readonly defaultMaxPages: number;
   private readonly defaultMaxKeys: number;
   private readonly defaultDurabilities: Set<"persistent" | "temporary">;
@@ -400,6 +451,7 @@ export class HorizonHistoryIndexer implements StorageKeyIndexer {
   constructor(options?: {
     network?: NetworkPreset;
     url?: string;
+    accountId?: string;
     headers?: Record<string, string>;
     maxPages?: number;
     maxKeys?: number;
@@ -410,6 +462,10 @@ export class HorizonHistoryIndexer implements StorageKeyIndexer {
       /\/+$/,
       ""
     );
+    if (options?.accountId && !StrKey.isValidEd25519PublicKey(options.accountId)) {
+      throw new Error(`Invalid Horizon accountId: "${options.accountId}"`);
+    }
+    this.defaultAccountId = options?.accountId;
     this.headers = { Accept: "application/json", ...(options?.headers ?? {}) };
     this.defaultMaxPages = Math.max(1, options?.maxPages ?? DEFAULT_MAX_PAGES);
     this.defaultMaxKeys = Math.max(1, options?.maxKeys ?? DEFAULT_MAX_KEYS);
@@ -427,13 +483,21 @@ export class HorizonHistoryIndexer implements StorageKeyIndexer {
     const allowed = options?.durabilities
       ? normalizeDurabilitySet(options.durabilities)
       : this.defaultDurabilities;
+    const accountId = options?.accountId ?? this.defaultAccountId;
+    if (accountId && !StrKey.isValidEd25519PublicKey(accountId)) {
+      throw new Error(`Invalid Horizon accountId: "${accountId}"`);
+    }
+
+    const basePath = accountId
+      ? `${this.horizonUrl}/accounts/${accountId}/transactions`
+      : `${this.horizonUrl}/transactions`;
 
     const discovered = new Map<string, StorageKeySpec>();
     let pagesScanned = 0;
     let truncated = false;
     let nextUrl: string | undefined = options?.cursor
       ? options.cursor
-      : `${this.horizonUrl}/transactions?order=desc&limit=${limit}`;
+      : `${basePath}?order=desc&limit=${limit}`;
 
     while (nextUrl && pagesScanned < maxPages && discovered.size < maxKeys) {
       const currentUrl: string = nextUrl;
@@ -811,6 +875,7 @@ export function createIndexer(
       return new HorizonHistoryIndexer({
         network,
         url: config.url,
+        accountId: config.accountId,
         headers: config.headers,
         maxPages: config.maxPages,
         maxKeys: config.maxKeys,

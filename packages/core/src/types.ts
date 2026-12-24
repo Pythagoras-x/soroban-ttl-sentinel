@@ -152,6 +152,8 @@ export interface IndexerConfig {
   maxKeys?: number;
   /** Optional starting ledger for ledger-based indexers (rpc / horizon). */
   startLedger?: number;
+  /** Optional Stellar G... account ID to scope Horizon transaction scans. */
+  accountId?: string;
   /** Durabilities to include (default: ["persistent", "temporary"]). */
   durabilities?: Array<"persistent" | "temporary">;
   /** Cache TTL in milliseconds for watch daemon discovery (default: 900_000 = 15m). */
@@ -160,6 +162,7 @@ export interface IndexerConfig {
 
 export interface KeyDiscoveryOptions {
   startLedger?: number;
+  accountId?: string;
   limit?: number;
   maxPages?: number;
   maxKeys?: number;
@@ -206,6 +209,9 @@ export interface SentinelConfig {
     extendToLedgers: number;
     maxFeeStroops?: number;
     minBalanceXlm?: number;
+    batchSize?: number;
+    maxBatchesPerCycle?: number;
+    extendTemporary?: boolean;
   };
   contracts: MonitoredContractConfig[];
 }

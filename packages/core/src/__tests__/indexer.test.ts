@@ -7,6 +7,7 @@ import {
   RpcHistoryIndexer,
   createIndexer,
   extractContractStorageKeysFromMeta,
+  formatScValLabel,
   mergeStorageKeys,
 } from "../indexer.js";
 import { buildStorageLedgerKey } from "../rpc-inspector.js";
@@ -87,6 +88,19 @@ describe("indexer helpers & providers", () => {
     const all = extractContractStorageKeysFromMeta(CONTRACT_A, metaB64);
     expect(all).toHaveLength(2);
     expect(all.map((k) => k.durability)).toEqual(["persistent", "temporary"]);
+    expect(all[0].label).toBe("Vault (persistent)");
+    expect(all[1].label).toBe("Nonce (temporary)");
+
+    expect(
+      formatScValLabel(
+        xdr.ScVal.scvVec([
+          nativeToScVal("Balance", { type: "symbol" }),
+          Address.fromString(
+            "GCZY23Z4M744SXSGBOBYMRQNK3AEJQW2GNIFB275ZAV5GLQAXFNISR2T"
+          ).toScVal(),
+        ])
+      )
+    ).toBe("Balance(GCZY...SR2T)");
 
     const persistentOnly = extractContractStorageKeysFromMeta(
       CONTRACT_A,
@@ -324,5 +338,29 @@ describe("indexer helpers & providers", () => {
       { resolveEnv: (name) => (name === "MY_IDX_KEY" ? "env-secret" : undefined) }
     );
     expect(httpIdx.provider).toBe("http");
+  });
+
+  it("HorizonHistoryIndexer scopes queries to /accounts/{accountId}/transactions when accountId is set", async () => {
+    const accountId =
+      "GCZY23Z4M744SXSGBOBYMRQNK3AEJQW2GNIFB275ZAV5GLQAXFNISR2T";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ _embedded: { records: [] }, _links: {} }),
+        { status: 200 }
+      )
+    );
+
+    const indexer = new HorizonHistoryIndexer({
+      network: "testnet",
+      accountId,
+    });
+    await indexer.discoverKeys(CONTRACT_A);
+    expect(String(fetchSpy.mock.calls[0][0])).toContain(
+      `/accounts/${accountId}/transactions`
+    );
+
+    expect(
+      () => new HorizonHistoryIndexer({ network: "testnet", accountId: "BAD" })
+    ).toThrow("Invalid Horizon accountId");
   });
 });
