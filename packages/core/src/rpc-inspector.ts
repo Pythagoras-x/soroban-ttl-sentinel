@@ -1,4 +1,5 @@
 import { Address, Keypair, StrKey, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { extractContractStorageKeysFromMeta } from "./indexer.js";
 import { createRpcServer, withRpcRetry } from "./rpc-utils.js";
 import type {
   ContractInspectionReport,
@@ -524,97 +525,14 @@ export class SorobanTtlInspector {
     for (const tx of res.transactions ?? []) {
       const rawMeta = (tx as { resultMetaXdr?: unknown }).resultMetaXdr;
       if (!rawMeta) continue;
-
-      let meta: xdr.TransactionMeta;
-      try {
-        meta =
-          typeof rawMeta === "string"
-            ? xdr.TransactionMeta.fromXDR(rawMeta, "base64")
-            : (rawMeta as xdr.TransactionMeta);
-      } catch {
-        continue;
-      }
-
-      const changeSets: xdr.LedgerEntryChange[][] = [];
-      try {
-        if (meta.type === "v3" && meta.v3) {
-          changeSets.push(meta.v3.txChangesBefore ?? []);
-          for (const op of meta.v3.operations ?? []) {
-            changeSets.push(op.changes ?? []);
-          }
-          changeSets.push(meta.v3.txChangesAfter ?? []);
-        } else if (meta.type === "v4" && meta.v4) {
-          changeSets.push(meta.v4.txChangesBefore ?? []);
-          for (const op of meta.v4.operations ?? []) {
-            changeSets.push(op.changes ?? []);
-          }
-          changeSets.push(meta.v4.txChangesAfter ?? []);
-        } else if (meta.type === "v2" && meta.v2) {
-          changeSets.push(meta.v2.txChangesBefore ?? []);
-          for (const op of meta.v2.operations ?? []) {
-            changeSets.push(op.changes ?? []);
-          }
-          changeSets.push(meta.v2.txChangesAfter ?? []);
-        } else if (meta.type === "v1" && meta.v1) {
-          changeSets.push(meta.v1.txChanges ?? []);
-          for (const op of meta.v1.operations ?? []) {
-            changeSets.push(op.changes ?? []);
-          }
-        } else if (meta.type === "operations" && meta.operations) {
-          for (const op of meta.operations) {
-            changeSets.push(op.changes ?? []);
-          }
-        }
-      } catch {
-        continue;
-      }
-
-      for (const changes of changeSets) {
-        for (const change of changes) {
-          try {
-            let contractDataKey:
-              | {
-                  contract: xdr.ScAddress;
-                  key: xdr.ScVal;
-                  durability: xdr.ContractDataDurability;
-                }
-              | undefined;
-
-            if (change.type === "ledgerEntryCreated" && change.created?.data?.type === "contractData") {
-              contractDataKey = change.created.data.contractData;
-            } else if (change.type === "ledgerEntryUpdated" && change.updated?.data?.type === "contractData") {
-              contractDataKey = change.updated.data.contractData;
-            } else if (change.type === "ledgerEntryState" && change.state?.data?.type === "contractData") {
-              contractDataKey = change.state.data.contractData;
-            } else if (change.type === "ledgerEntryRestored" && change.restored?.data?.type === "contractData") {
-              contractDataKey = change.restored.data.contractData;
-            } else if (change.type === "ledgerEntryRemoved" && change.removed?.type === "contractData") {
-              contractDataKey = change.removed.contractData;
-            }
-
-            if (!contractDataKey) continue;
-            if (contractDataKey.key.type === "scvLedgerKeyContractInstance") continue;
-
-            const addr = Address.fromScAddress(contractDataKey.contract).toString();
-            if (addr !== contractId) continue;
-
-            const durability: StorageKeySpec["durability"] =
-              contractDataKey.durability === xdr.ContractDataDurability.temporary
-                ? "temporary"
-                : "persistent";
-            const keyXdr = contractDataKey.key.toXDR("base64");
-            const dedupeId = `${durability}:${keyXdr}`;
-            if (!discovered.has(dedupeId)) {
-              discovered.set(dedupeId, {
-                label: `Discovered (${durability})`,
-                durability,
-                type: "xdr",
-                value: keyXdr,
-              });
-            }
-          } catch {
-            // Skip malformed entry changes
-          }
+      const specs = extractContractStorageKeysFromMeta(
+        contractId,
+        rawMeta as xdr.TransactionMeta | string
+      );
+      for (const spec of specs) {
+        const dedupeId = `${spec.durability}:${spec.value}`;
+        if (!discovered.has(dedupeId)) {
+          discovered.set(dedupeId, spec);
         }
       }
     }

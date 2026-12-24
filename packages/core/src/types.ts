@@ -134,11 +134,55 @@ export interface KeeperResult {
   status: "simulated" | "submitted" | "confirmed" | "failed" | "timeout" | "noop";
 }
 
+export type IndexerProvider = "rpc" | "horizon" | "mercury" | "http";
+
+export interface IndexerConfig {
+  provider: IndexerProvider;
+  /** Base endpoint URL (required for mercury/http; optional override for rpc/horizon). */
+  url?: string;
+  /** Optional environment variable name holding a Bearer/API key for the indexer. */
+  apiKeyEnvVar?: string;
+  /** Optional static API key (prefer apiKeyEnvVar in production configs). */
+  apiKey?: string;
+  /** Optional custom HTTP headers. */
+  headers?: Record<string, string>;
+  /** Maximum pages to scan per discovery run (default: 10). */
+  maxPages?: number;
+  /** Maximum unique keys to return per contract (default: 1000). */
+  maxKeys?: number;
+  /** Optional starting ledger for ledger-based indexers (rpc / horizon). */
+  startLedger?: number;
+  /** Durabilities to include (default: ["persistent", "temporary"]). */
+  durabilities?: Array<"persistent" | "temporary">;
+  /** Cache TTL in milliseconds for watch daemon discovery (default: 900_000 = 15m). */
+  cacheTtlMs?: number;
+}
+
+export interface KeyDiscoveryOptions {
+  startLedger?: number;
+  limit?: number;
+  maxPages?: number;
+  maxKeys?: number;
+  durabilities?: Array<"persistent" | "temporary">;
+  cursor?: string;
+}
+
+export interface KeyDiscoveryResult {
+  contractId: string;
+  provider: IndexerProvider;
+  keys: StorageKeySpec[];
+  pagesScanned: number;
+  truncated: boolean;
+  nextCursor?: string;
+  discoveredAt: string;
+}
+
 export interface MonitoredContractConfig {
   label?: string;
   contractId: string;
   wasmHash?: string;
   storageKeys?: StorageKeySpec[];
+  autoDiscover?: boolean | IndexerConfig;
   autoExtend?: boolean;
   autoRestore?: boolean;
   extendToLedgers?: number;
@@ -153,6 +197,7 @@ export interface SentinelConfig {
   cooldownMs?: number;
   stateFile?: string;
   metricsPort?: number;
+  indexer?: IndexerConfig;
   alertTargets: AlertTarget[];
   keeper?: {
     enabled: boolean;
